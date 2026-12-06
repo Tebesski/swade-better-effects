@@ -1,12 +1,12 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {MODULE_ID, TEMPLATE} from "./constants.mjs";
-import {messageTargets} from "./chat-flags.mjs";
+import {messageTargets, refreshMountedChatMessage} from "./chat-flags.mjs";
 import {wrapMethod} from "./effects.mjs";
-import {damageRoll, isDamageMessage, messageContext, messageSources, setRollContext, snapshotRollNotes} from "./roll-context.mjs";
+import {damageRoll, isDamageMessage, messageContext, messageSources, setRollContext, snapshotRollNotes, storedRollContext} from "./roll-context.mjs";
 import {opposedResult} from "./opposed-context.mjs";
 import {normalizeFlags} from "./rules.mjs";
 import {usesTargetRows, shakeOffAction} from "../../swade-better-setting/scripts/chat-target-data.mjs";
-import {damageSource, damageResolution, inlineAttackOutcome, inlineDamageActions, inlineDamageMessage, inlineDamageOptions, registerInlineDamage, rollInlineDamage, unlockDamageResolution} from "./inline-damage.mjs";
+import {damageSource, damageResolution, inlineAttackOutcome, inlineDamageActions, inlineDamageMessage, registerInlineDamage, revertDamageResolution, rollInlineDamage, templateDamageRecords, unlockDamageResolution} from "./inline-damage.mjs";
 import {resolveMessageDamage, refreshInlineDamageResolvers} from "./damage.mjs";
 
 const choosers = new Map();
@@ -15,15 +15,15 @@ const saving = new Map();
 const damageMenus = new WeakMap();
 let damageMenuDismissedAt = 0;
 
-async function damageRerollMenu(event, message, token) {
+async function damageMenu(event, entries) {
   if (Date.now() - damageMenuDismissedAt < 400) return;
   const target = event.currentTarget;
   let menu = damageMenus.get(target);
   if (!menu) {
-    const entries = [["Reroll", false], ["RerollAll", true]].map(([key, allTargets]) => ({
-      label: sbsI18n(`${MODULE_ID}.InlineDamage.${key}`), icon: "fa-solid fa-dice",
+    entries = entries.map(({key, icon, run}) => ({
+      label: sbsI18n(`${MODULE_ID}.InlineDamage.${key}`), icon,
       onClick: async () => {
-        try { await rollInlineDamage(message, token.uuid, {allTargets}); }
+        try { await run(); }
         catch (error) { ui.notifications.error(error.message, {console: true}); }
       }
     }));
@@ -51,7 +51,7 @@ async function saveTargetResult({messageId, targetUuid, result}, {user}) {
   const message = game.messages.get(messageId), token = foundry.utils.fromUuidSync(targetUuid);
   if (!message || !token?.actor?.testUserPermission(user, "OWNER") || !messageTargets(message, messageContext(message)).some(t => t.uuid === targetUuid)) throw new Error(sbsI18n("swade-better-effects.UI.Youcannotupdatethistargets_86e86126ca"));
   if (!user.isGM && (message.blind || message.whisper.length && !message.whisper.includes(user.id) && message.author.id !== user.id)) throw new Error(sbsI18n("swade-better-effects.UI.Thisrollisprivate_3e88e26503"));
-  if (!Number.isFinite(result.total) || !["opposed", sbsI18n("swade-better-effects.UI.shakeOff_ac7a1903f8")].includes(result.mode)) throw new Error(sbsI18n("swade-better-effects.UI.Invalidtargetrollresult_65e80e749d"));
+  if (!Number.isFinite(result.total) || !["opposed", "shakeOff"].includes(result.mode)) throw new Error(sbsI18n("swade-better-effects.UI.Invalidtargetrollresult_65e80e749d"));
   const key = `${messageId}:${token.actor.uuid}`;
   const task = (saving.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
     if (result.payBenny) {
@@ -202,14 +202,22 @@ export async function rollTargetShakeOff(message, targetUuid, strong = false, pa
   return attribute ? actor.rollAttribute(attribute, options) : actor.rollSkill(skill?.id ?? null, options);
 }
 
-function targetRows(message, context) {
+function targetRows(message, context, {damageCard, damageActions, records, targets, item}) {
+  const ammunitionNotes = new Map();
   const section = document.createElement("section");
   section.className = "sbe-target-responses";
   section.setAttribute("aria-label", sbsI18n("swade-better-effects.UI.Targetresistancerolls_69521eff69"));
-  const damageCard = isDamageMessage(message);
-  const damageActions = damageCard ? [] : inlineDamageActions(message);
-  for (const token of messageTargets(message, context)) {
-    if (!token.actor || (token.hidden && !game.user.isGM && !token.isOwner)) continue;
+  const byUuid = new Map(targets.map(token => [token.uuid, token]));
+  const damageByTarget = new Map();
+  for (const record of records) for (const uuid of record.context.targetUuids) {
+    if (!byUuid.has(uuid)) byUuid.set(uuid, foundry.utils.fromUuidSync(uuid));
+    const saved = damageByTarget.get(uuid) ?? [];
+    saved.push(record);
+    damageByTarget.set(uuid, saved);
+  }
+  const hasShakeOffAction = !!shakeOffAction((sourceItem(message, context) ?? item)?.system.actions?.additional);
+  for (const token of byUuid.values()) {
+    if (!token?.actor || (token.hidden && !game.user.isGM && !token.isOwner)) continue;
     const row = document.createElement("details"); row.className = "sbe-target-row";
     row.dataset.tokenUuid = token.uuid;
     const heading = document.createElement("summary"); heading.className = "sbe-target-heading";
@@ -236,9 +244,9 @@ function targetRows(message, context) {
       a.addEventListener("keydown", event => { if (["Enter", " "].includes(event.key)) void run(event); });
       controls.append(a); return a;
     };
-    for (const mode of ["opposed", sbsI18n("swade-better-effects.UI.shakeOff_ac7a1903f8")]) {
+    for (const mode of ["opposed", "shakeOff"]) {
       const saved = message.getFlag(MODULE_ID, `targetResults.${token.id}.${mode}`);
-      const hasAction = mode === "opposed" || !!shakeOffAction(sourceItem(message, context)?.system.actions?.additional);
+      const hasAction = mode === "opposed" || hasShakeOffAction;
       const label = mode === "opposed" ? sbsI18n("swade-better-effects.UI.OpposedRoll_e6332e73de") : sbsI18n("swade-better-effects.UI.ShakeOffShiftclickStrongShake_cb6d71c3bd");
       const rerun = async event => {
         if (saved) {
@@ -270,56 +278,89 @@ function targetRows(message, context) {
       delete control.dataset.tooltipText;
       control.dataset.tooltipHtml = tooltip.outerHTML; control.dataset.tooltipClass = "sbe-resistance-tooltip";
     }
-    if (damageCard || damageActions.length) {
-      const resolution = damageResolution(message, token);
-      const ownedSource = damageSource(message, context)?.actor?.isOwner;
-      const saved = damageCard ? message : inlineDamageMessage(message, token.uuid);
-      const outcome = inlineAttackOutcome(message, token);
+    const templateResults = (damageByTarget.get(token.uuid) ?? [])
+      .map(record => inlineDamageMessage(message, token.uuid, record.id)).filter(Boolean);
+    if (damageCard || damageActions.length || templateResults.length) {
+      const ownedSource = item?.actor?.isOwner;
+      const direct = damageCard ? message : inlineDamageMessage(message, token.uuid);
+      const pending = templateResults.filter(result => !damageResolution(result, token)?.final);
+      const saved = pending[0] ?? (direct && !damageResolution(direct, token)?.final ? direct : templateResults.at(-1) ?? direct);
+      const resolution = damageResolution(saved ?? message, token);
       const label = sbsI18n(`${MODULE_ID}.InlineDamage.Roll`);
+      let rightClick;
+      if (resolution?.final && resolution.undo && game.user.isGM && token.actor.isOwner) {
+        rightClick = {disabled: false, run: event => damageMenu(event, [
+          {key: "Revert", icon: "fa-solid fa-rotate-left", run: () => revertDamageResolution(saved ?? message, token, resolution.resultKey)}
+        ])};
+      } else if (!saved?.templateDamageId && !resolution?.undo) {
+        rightClick = {disabled: resolution ? !game.user.isGM : !ownedSource, run: event => {
+          if (resolution) return unlockDamageResolution(message, token);
+          if (!saved) return rollInlineDamage(message, token.uuid, {allTargets: true});
+          return damageMenu(event, [["Reroll", false], ["RerollAll", true]].map(([key, allTargets]) => ({
+            key, icon: "fa-solid fa-dice", run: () => rollInlineDamage(message, token.uuid, {allTargets})
+          })));
+        }};
+      }
       const roll = button("target-damage", "fa-solid fa-burst", label,
         () => saved ? resolveMessageDamage(saved, {tokens: [token]}) : rollInlineDamage(message, token.uuid),
-        !!resolution?.final || (saved ? !game.user.isGM && !ownedSource && !token.actor.isOwner : !ownedSource),
-        {run: event => resolution ? unlockDamageResolution(message, token)
-          : saved ? damageRerollMenu(event, message, token) : rollInlineDamage(message, token.uuid, {allTargets: true}),
-          disabled: resolution ? !game.user.isGM && !token.actor.isOwner : !ownedSource});
+        !!resolution?.final || (saved ? !game.user.isGM : !ownedSource), rightClick);
       const box = document.createElement("span"); box.className = "sbe-target-roll-box sbe-target-damage-box";
+      if (saved?.templateDamageId) box.dataset.templateDamage = saved.templateDamageId;
       if (resolution) box.dataset.resolution = resolution.state;
       roll.before(box); box.append(roll);
       if (saved) {
+        const savedRoll = damageRoll(saved);
+        if (!damageCard) {
+          const profiles = savedRoll.terms?.[0]?.options?.["swade-better-combat"]?.damage?.profiles;
+          const note = game.modules.get("swade-better-combat")?.api?.ammunitionNote?.(profiles, "damage");
+          if (note) ammunitionNotes.set(note.textContent, note);
+        }
         const result = document.createElement("span");
-        result.textContent = damageRoll(saved).total;
+        result.textContent = savedRoll.total;
         result.className = "sbe-target-result sbe-target-damage-result";
         roll.append(result);
         const tip = document.createElement("div");
-        const formula = document.createElement("strong"); formula.textContent = damageRoll(saved).formula; tip.append(formula);
-        const detail = document.createElement("div"); detail.textContent = sbsI18n(`${MODULE_ID}.InlineDamage.${resolution ? "Unlock" : "Resolve"}`); tip.append(detail);
-        roll.dataset.tooltipHtml = tip.outerHTML; roll.dataset.tooltipClass = "sbe-resistance-tooltip";
+        tip.className = "sbe-damage-tooltip";
+        if (saved.templateDamageId) {
+          const heading = document.createElement("div");
+          heading.textContent = records.find(record => record.id === saved.templateDamageId)?.label ?? label;
+          tip.append(heading);
+        }
+        const formula = document.createElement("strong");
+        formula.textContent = savedRoll.formula;
+        tip.append(formula, document.createElement("hr"));
+        const breakdown = game.modules.get("swade-better-combat")?.api?.damageBreakdown?.(savedRoll);
+        if (breakdown) tip.append(breakdown);
+        else if (savedRoll.dice?.length) {
+          void savedRoll.getTooltip().then(html => {
+            tip.insertAdjacentHTML("beforeend", html);
+            roll.dataset.tooltipHtml = tip.outerHTML;
+          }).catch(error => console.error(`${MODULE_ID} | Damage breakdown`, error));
+        } else tip.append(sbsI18n(`${MODULE_ID}.Damage.NoDice`));
+        roll.dataset.tooltipHtml = tip.outerHTML;
         delete roll.dataset.tooltipText;
       } else {
-        const preview = inlineDamageOptions(message, damageActions[0].key, true);
-        roll.dataset.tooltipText = `${label} · ${preview?.formula ?? ""}`;
+        roll.dataset.tooltipText = `${label} · ${damageActions[0]?.formula ?? ""}`;
       }
     }
-    button("ping-target", "fa-solid fa-signal-stream", sbsI18n("swade-better-effects.UI.Pingtoken_28b35faa5d"), () => {
-      if (!canvas.ready || token.parent.id !== canvas.scene.id || !token.object?.visible) throw new Error(sbsI18n("swade-better-effects.UI.Thistargetisnotvisibleon_0a78971b2e"));
-      return canvas.ping(token.object.center);
-    });
     heading.append(image, name, controls);
     const flags = document.createElement("div"); flags.className = "sbe-target-flags";
     if (!game.user.isGM) heading.addEventListener("click", event => event.preventDefault());
-    row.append(heading, flags); section.append(row);
+    row.append(heading, flags);
+    section.append(row);
   }
+  section.append(...ammunitionNotes.values());
   return section;
 }
 
-function renderAttackOutcome(message, content, context) {
+function renderAttackOutcome(message, content, context, {damageCard, targets: allTargets, item}) {
   content.querySelector(".sbs-attack-outcomes")?.remove();
-  if (isDamageMessage(message) || context.opposition || context.response || damageSource(message)?.type !== "weapon") return;
+  if (damageCard || context.opposition || context.response || item?.type !== "weapon") return;
   const total = opposedTN(message);
   if (!Number.isFinite(total)) return;
   const group = document.createElement("div"); group.className = "sbs-attack-outcomes";
-  const targets = messageTargets(message, context).filter(token => token.actor && (!token.hidden || game.user.isGM || token.isOwner));
-  const results = targets.length ? targets.map(token => ({name: token.name, ...inlineAttackOutcome(message, token)}))
+  const targets = allTargets.filter(token => token.actor && (!token.hidden || game.user.isGM || token.isOwner));
+  const results = targets.length ? targets.map(token => ({name: token.name, ...inlineAttackOutcome(message, token, context, item)}))
     : [{hit: !damageRoll(message)?.isCritfail && total >= (damageRoll(message)?.targetNumber ?? 4),
       raise: !damageRoll(message)?.isCritfail && total >= (damageRoll(message)?.targetNumber ?? 4) + 4}];
   for (const result of results) {
@@ -333,9 +374,20 @@ function renderAttackOutcome(message, content, context) {
   if (modifiers) modifiers.before(group); else roll.append(group);
 }
 
+export function managesAttackRows(message, context = messageContext(message), {
+  records = templateDamageRecords(message), damageCard = isDamageMessage(message),
+  targets = messageTargets(message, context), item = damageSource(message, context)
+} = {}) {
+  if (records.length) return true;
+  return !!(usesTargetRows({item: sourceItem(message, context) ?? item, context, damage: damageCard})
+    && opposedTN(message) !== null && targets.some(token => token.actor));
+}
+
 export function renderOpposedRoll(message, html, context) {
   const content = html.querySelector(".message-content") ?? html;
-  renderAttackOutcome(message, content, context);
+  const view = {damageCard: isDamageMessage(message), targets: messageTargets(message, context),
+    item: damageSource(message, context), records: templateDamageRecords(message)};
+  renderAttackOutcome(message, content, context, view);
   if (!html.dataset.sbeSharedDamageBound) {
     html.dataset.sbeSharedDamageBound = "true";
     html.addEventListener("contextmenu", event => {
@@ -356,11 +408,11 @@ export function renderOpposedRoll(message, html, context) {
     summary.textContent = sbsI18n("swade-better-effects.UI.OpposedrollTN_91ddc08d86", {p0: (opposition.targetNumber), p1: (result.outcome), p2: (result.raises ? ` · ${result.raises} raise${result.raises === 1 ? "" : "s"}` : "")});
     content.append(summary);
   }
-  if (!usesTargetRows({item: sourceItem(message, context), context, damage: isDamageMessage(message)})) return;
-  if (opposedTN(message) === null || !messageTargets(message, context).some(token => token.actor)) return;
+  if (message.flags?.["swade-better-called-shots"]?.shot || !managesAttackRows(message, context, view)) return;
+  const damageActions = view.damageCard ? [] : inlineDamageActions(message, view.item);
   content.querySelector(".sbe-target-responses")?.remove();
-  content.append(targetRows(message, context));
-  html.classList.toggle("sbe-inline-damage-card", isDamageMessage(message) || inlineDamageActions(message).length > 0);
+  content.append(targetRows(message, context, {...view, damageActions}));
+  html.classList.toggle("sbe-inline-damage-card", view.damageCard || damageActions.length > 0 || view.records.length > 0);
 }
 
 export function installOpposedRolls() {
@@ -392,7 +444,7 @@ export function installOpposedRolls() {
     if (opposition?.inline) {
       const parent = foundry.utils.fromUuidSync(opposition.messageUuid);
       const request = {messageId: parent?.id, targetUuid: opposition.defenderUuid, result: {
-        mode: context.response ? sbsI18n("swade-better-effects.UI.shakeOff_ac7a1903f8") : "opposed", total: this.total, criticalFailure: !!this.isCritfail,
+        mode: context.response ? "shakeOff" : "opposed", total: this.total, criticalFailure: !!this.isCritfail,
         targetNumber: opposition.targetNumber, trait: opposition.trait, strong: !!opposition.strong,
         payBenny: !!opposition.payBenny, modifiers: opposition.modifiers,
         dice: (this.dice ?? []).map(die => `d${die.faces}: ${(die.results ?? []).filter(r => r.active !== false).map(r => r.result).join(" + ")}`).join("; ")
@@ -406,13 +458,13 @@ export function installOpposedRolls() {
     return original(messageData, context.request?.lingering ? {...options, messageMode: "public"} : options);
   });
   const refreshParent = message => {
-    const context = messageContext(message);
-    const uuid = (context.opposition ?? context.response)?.messageUuid;
+    const context = storedRollContext(message);
+    const uuid = (context?.opposition ?? context?.response)?.messageUuid;
     if (!uuid) return;
-    const parent = game.messages.contents.find(entry => entry.uuid === uuid);
-    if (parent && parent.visible !== false && parent.isContentVisible !== false) void ui.chat.updateMessage(parent, {notify: false});
+    const parent = foundry.utils.fromUuidSync(uuid);
+    if (parent?.documentName === "ChatMessage") void refreshMountedChatMessage(parent);
   };
-  for (const hook of [sbsI18n("swade-better-effects.UI.createChatMessage_427fbd0a60"), sbsI18n("swade-better-effects.UI.updateChatMessage_9891c76b1d"), sbsI18n("swade-better-effects.UI.deleteChatMessage_5328027508")]) Hooks.on(hook, refreshParent);
+  for (const hook of ["createChatMessage", "updateChatMessage", "deleteChatMessage"]) Hooks.on(hook, refreshParent);
   Hooks.on("deleteChatMessage", message => {
     for (const [key, app] of choosers) if (key.startsWith(message.uuid + ":")) void app.close();
   });

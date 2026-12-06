@@ -6,6 +6,14 @@ const item = (name, type, extra = {}) => ({documentName: "Item", name, type, sys
 const actor = items => ({documentName: "Actor", name: "Hero", type: "character", system: {details: {species: {name: "Elf"}}}, isWildcard: true, items});
 const predicate = {op: "flag", source: "actor", flag: "dodge"};
 
+test("vehicles derive the vehicle flag and respect an explicit exclusion", () => {
+  const vehicle = {documentName: "Actor", type: "vehicle", system: {size: 4}};
+  assert.deepEqual(effectiveFlags(vehicle), ["size4", "vehicle"]);
+  vehicle.flags = {"swade-better-effects": flagInputData(vehicle, ["size4"])};
+  assert.deepEqual(effectiveFlags(vehicle), ["size4"]);
+  assert.deepEqual(effectiveFlags(actor([])), ["elf"]);
+});
+
 test("automatic names are whole flags, including commas; renames replace derived names", () => {
   const sword = item("Sword, Long", "weapon");
   assert.deepEqual(automaticFlags(sword), ["sword-long"]);
@@ -83,7 +91,7 @@ test("actors automatically receive ancestry and current Size without inheriting 
   hero.system.details.species.name="";
   hero.system.stats.size = 1;
   assert.deepEqual(effectiveFlags(hero),["size1"]);
-  assert.deepEqual(effectiveFlags({...hero, type: "vehicle", system: {size: 4}}), ["size4"]);
+  assert.deepEqual(effectiveFlags({...hero, type: "vehicle", system: {size: 4}}), ["size4", "vehicle"]);
 });
 test("gear's own flags never transfer to its actor; explicit flag-granting effects respect equipped/carried", () => {
   const gear = item("Fire charm", "gear", {system: {equipStatus: 1, quantity: 1}, flags: {"swade-better-effects": {tags: ["fire"]}}});

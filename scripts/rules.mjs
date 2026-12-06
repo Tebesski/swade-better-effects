@@ -20,8 +20,20 @@ export function flagMatcher(pattern) {
   const normalized = normalizePattern(pattern);
   if (!normalized) return () => false;
   if (!normalized.includes("*")) return flag => flag === normalized;
-  const expression = new RegExp(`^${normalized.split("*").join(".*")}$`);
-  return flag => expression.test(flag);
+  const parts = normalized.split("*");
+  const prefix = parts.shift(), suffix = parts.pop();
+  return flag => {
+    if (!flag.startsWith(prefix) || !flag.endsWith(suffix)) return false;
+    const limit = flag.length - suffix.length;
+    let offset = prefix.length;
+    if (offset > limit) return false;
+    for (const part of parts) {
+      const start = flag.indexOf(part, offset);
+      if (start < 0 || start + part.length > limit) return false;
+      offset = start + part.length;
+    }
+    return true;
+  };
 }
 
 export function matchesFlag(pattern, flags) {
@@ -71,11 +83,11 @@ export function needsContext(node) {
 export function predicateFlags(node) {
   if (node?.op === "flag") return String(node.flag).includes("*") ? [] : normalizeFlags([node.flag]);
   if (node?.op === "not") return predicateFlags(node.child);
-  return normalizeFlags((node?.children ?? []).flatMap(predicateFlags));
+  return Array.isArray(node?.children) ? normalizeFlags(node.children.flatMap(predicateFlags)) : [];
 }
 
 export const emptyPredicate = () => ({op: "all", children: []});
-export const hasCondition = p => p && !(p.op === "all" && !p.children?.length);
+export const hasCondition = p => p != null && !(p.op === "all" && Array.isArray(p.children) && !p.children.length);
 
 // Owner flags are available during actor preparation. These changes belong in
 // the actor's normal stats, rather than being added again at roll resolution.
@@ -159,7 +171,7 @@ export function* matchingDamageRules({context = {}, attackerRules = [], defender
       || (a.priority ?? defaults[a.type] ?? 20) - (b.priority ?? defaults[b.type] ?? 20));
   for (const rule of rules) {
     const incomingAP = rule.side === "defender" && rule.selector === "target-roll:ap";
-    if (rule.side === "defender" && ["target-roll:damage", sbsI18n("swade-better-effects.UI.targetrolltargetDamage_c77b3aa462")].includes(rule.selector)) rule.selector = "incoming-damage";
+    if (rule.side === "defender" && ["target-roll:damage", "target-roll:targetDamage"].includes(rule.selector)) rule.selector = "incoming-damage";
     if (rule.side === "defender" && rule.selector === "target-roll:ap") rule.selector = "ap";
     if (rule.side === "defender" && rule.selector === "ap" && !incomingAP) continue;
     if (rule.side === "attacker" && !["outgoing-damage", "ap"].includes(rule.selector)) continue;
@@ -212,7 +224,7 @@ export function resolveTrait({context, attackerRules = [], defenderRules = []}) 
     || kind === "targetAttack" && rollFlags.includes("attack")
     || kind === "targetAttackRanged" && rollFlags.includes("attack") && rollFlags.includes("ranged")
     || kind === "targetAttackMelee" && rollFlags.includes("attack") && rollFlags.includes("melee")
-    || [sbsI18n("swade-better-effects.UI.gangUpAttack_9d89bd6160"), sbsI18n("swade-better-effects.UI.gangUpDefend_d7d7ef8376")].includes(kind) && rollFlags.includes("gang-up");
+    || (kind === "gangUpAttack" || kind === "gangUpDefend") && rollFlags.includes("gang-up");
   const priority = {multiply: 10, add: 20, subtract: 20, downgrade: 30, upgrade: 40, override: 50};
   for (const [side, rules] of [["attacker", attackerRules], ["defender", defenderRules]]) {
     for (const rule of [...rules].sort((a,b) => (a.priority ?? priority[a.type] ?? 20) - (b.priority ?? priority[b.type] ?? 20))) {

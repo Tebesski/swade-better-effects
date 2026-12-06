@@ -18,16 +18,22 @@ export async function renderRollNotes(message, html, context) {
   section.dataset.rollNotes = "true";
   section.setAttribute("aria-label", sbsI18n("swade-better-effects.UI.Rollnotes_6e1215b6ef")); section.tabIndex = 0;
   const actor = context.actorUuid ? foundry.utils.fromUuidSync(context.actorUuid) : null;
-  for (const note of context.notes) {
-    const enriched = await foundry.applications.ux.TextEditor.implementation.enrichHTML(cleanRollNote(note.html, {publicContent: true}),
-      {secrets: false, relativeTo: actor, rollData: actor?.getRollData(), embeds: false});
+  const options = {secrets: false, relativeTo: actor, rollData: actor?.getRollData?.(), embeds: false};
+  const editor = foundry.applications.ux.TextEditor.implementation;
+  const enrichedNotes = await Promise.allSettled(context.notes.map(note => editor.enrichHTML(cleanRollNote(note.html, {publicContent: true}), options)));
+  if (pending.get(root) !== generation) return;
+  for (const [index, note] of context.notes.entries()) {
+    const enriched = enrichedNotes[index];
+    if (enriched.status === "rejected") {
+      console.error("swade-better-effects | Roll note", enriched.reason);
+      continue;
+    }
     const entry = document.createElement("div"); entry.className = "sbe-roll-note";
     const label = document.createElement("strong"); label.className = "sbe-roll-note-label";
     label.textContent = note.target ? `${note.target} · ${note.label}` : note.label;
-    const body = document.createElement("div"); body.className = "sbe-roll-note-body"; body.innerHTML = enriched;
+    const body = document.createElement("div"); body.className = "sbe-roll-note-body"; body.innerHTML = enriched.value;
     if (!body.textContent.trim() && !body.querySelector("img, hr")) continue;
     entry.append(label, body); section.append(entry);
   }
-  if (pending.get(root) !== generation) return;
   if (section.children.length) (root.querySelector(".message-content") ?? root).append(section);
 }

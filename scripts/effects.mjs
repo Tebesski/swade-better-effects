@@ -1,15 +1,26 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {ADD_ITEM_KEY, APPLICATION_KEY, DEFENSES, EFFECT_TYPE, MAP_KEY, MODULE_ID, RESTRICT_KEY, SUPPRESS_KEY} from "./constants.mjs";
-import {changeSignature, conditionFor, customChangeName, hasCondition, isOwnerCondition, normalizeFlags, selectorForKey, testPredicate} from "./rules.mjs";
+import {changeSignature, conditionFor, customChangeName, hasCondition, isOwnerCondition, normalizeFlags, selectorForKey, testPredicate, validatePredicate} from "./rules.mjs";
 import {documentFlags} from "./flags.mjs";
 import {MODIFY_FLAG_KEY, withSuppressionScope} from "./flag-changes.mjs";
 import {NOTE_PREFIX, noteBaseKey, noteSelectorForKey} from "./note-rules.mjs";
+import {itemLight, placeLightItem} from "./light.mjs";
+
+const preparing = new WeakMap();
+
+export function withEffectPreparation(actor, prepare) {
+  if (preparing.has(actor)) return prepare();
+  preparing.set(actor, {effects: new WeakMap()});
+  try { return prepare(); }
+  finally { preparing.delete(actor); }
+}
 
 export function conditionsValid(effect) {
   const conditions = effect.getFlag(MODULE_ID, "conditions") ?? [];
   if (!Array.isArray(conditions)) return false;
   const changes = effect._source.system.changes;
-  return conditions.every((entry, index) => !hasCondition(entry?.predicate) || entry.signature === changeSignature(changes[index] ?? {}));
+  return conditions.every((entry, index) => !hasCondition(entry?.predicate)
+    || (validatePredicate(entry.predicate) && entry.signature === changeSignature(changes[index] ?? {})));
 }
 
 function collectChanges(effects, ownerFlags, {rules, notes}) {
@@ -17,7 +28,7 @@ function collectChanges(effects, ownerFlags, {rules, notes}) {
     const flags = effect.flags[MODULE_ID] ?? {};
     const changes = effect._source.system.changes;
     // Ignore ordinary native effects before asking Foundry whether they're active.
-    const legacy = rules && flags.rules?.length;
+    const legacy = rules && Array.isArray(flags.rules) && flags.rules.length;
     if (!legacy && !(rules && flags.conditions?.some?.(entry => hasCondition(entry?.predicate)))
       && !changes.some(({key}) => (notes && key.startsWith(NOTE_PREFIX)) || (rules && isVirtualRollChange(key)))) continue;
     if (!effect.active) continue;
@@ -102,27 +113,51 @@ export function installConditionGate() {
     if (change.key.startsWith(NOTE_PREFIX) || change.key.startsWith("sbe.targetRoll.") || change.key.startsWith("sbe.powerRoll.") ||
       [MODIFY_FLAG_KEY, MAP_KEY, ADD_ITEM_KEY, APPLICATION_KEY, RESTRICT_KEY, SUPPRESS_KEY].includes(change.key) || Object.hasOwn(DEFENSES, change.key)) return false;
     const conditions = this.getFlag(MODULE_ID, "conditions");
-    if (!conditions?.length) return original(change, options);
+    if (conditions == null) return original(change, options);
+    if (!Array.isArray(conditions)) return false;
+    if (!conditions.length) return original(change, options);
+    const actor = this.actor;
+    const preparation = preparing.get(actor);
+    let state = preparation?.effects.get(this);
+    if (!state) {
+      state = {valid: conditionsValid(this)};
+      if (preparation) {
+        state.indices = new Map(this.system.changes.map((entry, index) => [entry, index]));
+        preparation.effects.set(this, state);
+      }
+    }
     // A standard-editor reorder must never turn a resistance into an unconditional bonus.
-    if (!conditionsValid(this)) return false;
-    const index = this.system.changes.indexOf(change);
+    if (!state.valid) return false;
+    const index = state.indices ? state.indices.get(change) : this.system.changes.indexOf(change);
     const predicate = conditions[index]?.predicate;
     if (hasCondition(predicate)) {
-      if (!isOwnerCondition(change, predicate) || !this.actor) return false;
-      if (!testPredicate(predicate, {actor: documentFlags(this.actor)})) return false;
+      if (!isOwnerCondition(change, predicate) || !actor) return false;
+      // Foundry collects changes before applying them. Its status set can
+      // grow during collection, so refresh flags when that happens.
+      const statusCount = actor.statuses?.size;
+      if (preparation && preparation.statusCount !== statusCount) {
+        preparation.statusCount = statusCount;
+        preparation.flags = undefined;
+      }
+      const flags = preparation ? preparation.flags ??= documentFlags(actor) : documentFlags(actor);
+      if (!testPredicate(predicate, {actor: flags})) return false;
     }
     return original(change, options);
   });
 }
 
-export async function applyEffectTemplate(template, actor) {
+export async function applyEffectTemplate(template, actor, { documentFlags } = {}) {
   if (!actor?.isOwner) throw new Error(sbsI18n("swade-better-effects.UI.Youneedownershipofthetarget_5bbd675b3b"));
   if (template.type !== EFFECT_TYPE) throw new Error(sbsI18n("swade-better-effects.UI.ThisitemisnotanEffect_e7540def19"));
   if (template.testUserPermission && !template.testUserPermission(game.user, "LIMITED")) throw new Error(sbsI18n("swade-better-effects.UI.YoucannotaccessthisEffecttemplate_127ad149f5"));
   const effects = template.effects?.contents ?? template.effects ?? [];
   if (!effects.length) throw new Error(sbsI18n("swade-better-effects.UI.ThisEffecttemplateisemptyFinish_01e81d3048"));
-  const data = effects.map(effect => effectApplicationData(effect, template.uuid ?? template._stats?.compendiumSource ?? null));
-  return actor.createEmbeddedDocuments("ActiveEffect", data);
+  const data = effects.map(effect => {
+    const source = effectApplicationData(effect, template.uuid ?? template._stats?.compendiumSource ?? null);
+    if (documentFlags) foundry.utils.mergeObject(source.flags, documentFlags);
+    return source;
+  });
+  return actor.createEmbeddedDocuments("ActiveEffect", data, {sbeApplyOnset: true});
 }
 
 export function effectApplicationData(effect, origin, binding) {
@@ -185,9 +220,9 @@ function templateType(data) {
 
 export function registerCanvasDrops() {
   const replayed = new WeakSet();
+  const tokenAt = (board, data) => board.tokens.placeables.findLast(t => t.visible && t.bounds.contains(data.x, data.y));
   const applyDrop = (data, item) => {
-    const tokens = canvas.tokens.placeables.filter(t => t.bounds.contains(data.x, data.y) && t.visible).reverse();
-    const token = tokens[0];
+    const token = tokenAt(canvas, data);
     if (!token) return;
     return applyEffectTemplate(item, token.actor);
   };
@@ -206,10 +241,16 @@ export function registerCanvasDrops() {
       clientX: event.clientX, clientY: event.clientY, shiftKey: event.shiftKey, ctrlKey: event.ctrlKey,
       altKey: event.altKey, metaKey: event.metaKey};
     const point = canvas.canvasCoordinatesFromClient({x: event.clientX, y: event.clientY});
+    const scene = canvas.scene;
     event.preventDefault();
     event.stopImmediatePropagation();
     void CONFIG.Item.documentClass.fromDropData(data).then(item => {
+      if (!canvas.ready || canvas.scene !== scene) return;
       if (item?.type === EFFECT_TYPE) return applyDrop({...data, ...point}, item);
+      if (!tokenAt(canvas, point)) {
+        const light = itemLight(item);
+        if (light) return placeLightItem(canvas, item, light, point, options);
+      }
       const replay = new DragEvent("drop", options);
       replayed.add(replay);
       target.dispatchEvent(replay);
@@ -221,10 +262,19 @@ export function registerCanvasDrops() {
       if (data.type === "Item" && templateType(data)) event.dataTransfer.setData("text/plain", JSON.stringify({...data, sbeEffect: true}));
     } catch { /* Other applications use other drag payloads. */ }
   });
-  Hooks.on("dropCanvasData", (_canvas, data) => {
-    if (data.type !== "Item" || !templateType(data)) return;
-    CONFIG.Item.documentClass.fromDropData(data).then(item => applyDrop(data, item))
-      .catch(error => ui.notifications.error(error.message));
+  Hooks.on("dropCanvasData", (board, data, event) => {
+    if (data.type !== "Item" || !data.uuid) return;
+    if (templateType(data)) {
+      CONFIG.Item.documentClass.fromDropData(data).then(item => applyDrop(data, item))
+        .catch(error => ui.notifications.error(error.message));
+      return false;
+    }
+    if (tokenAt(board, data)) return;
+    let item;
+    try { item = foundry.utils.fromUuidSync(data.uuid); } catch { return; }
+    const light = itemLight(item);
+    if (!light) return;
+    void placeLightItem(board, item, light, data, event).catch(error => ui.notifications.error(error.message));
     return false;
   });
 }

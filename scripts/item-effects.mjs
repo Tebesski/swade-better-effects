@@ -33,7 +33,6 @@ export async function resolveGrantItem(uuid) {
 
 function itemGrants(effect) {
   const changes = effect._source.system.changes;
-  if (!changes.some(change => change.key === ADD_ITEM_KEY)) return [];
   if (!effect.active || !conditionsValid(effect)) return [];
   const conditions = effect.getFlag(MODULE_ID, "conditions") ?? [];
   return changes
@@ -51,6 +50,7 @@ async function planItemGrants(actor) {
   const roots = new Set();
   const effectsByItem = new Map();
   for (const effect of actor.allApplicableEffects()) {
+    if (!effect._source.system.changes.some(change => change.key === ADD_ITEM_KEY)) continue;
     if (effect.parent === actor || !effect.parent.getFlag(MODULE_ID, GRANT_SOURCE)) roots.add(effect);
     else {
       const effects = effectsByItem.get(effect.parent.id) ?? [];
@@ -58,16 +58,18 @@ async function planItemGrants(actor) {
       effectsByItem.set(effect.parent.id, effects);
     }
   }
+  const hasGrants = roots.size > 0 || effectsByItem.size > 0;
   for (const item of actor.items) {
     const source = item.getFlag(MODULE_ID, GRANT_SOURCE);
     if (source) {
       const list = managed.get(source) ?? [];
       list.push(item);
       managed.set(source, list);
-    } else {
+    } else if (hasGrants) {
       for (const uuid of sourceUuids(item)) originalSources.add(uuid);
     }
   }
+  if (!hasGrants && !managed.size) return;
 
   // Follow grants from actor effects and ordinary items. A chain or cycle of
   // granted items cannot keep itself on the actor after its source goes away.

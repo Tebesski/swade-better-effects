@@ -1,4 +1,5 @@
 import {MODULE_ID} from "./constants.mjs";
+import {hiddenFromPlayers} from "./visibility.mjs";
 import {messageTargets} from "./chat-flags.mjs";
 import {damageRulesForTarget} from "./damage-formulas.mjs";
 import {collectEffectRules} from "./effects.mjs";
@@ -69,7 +70,7 @@ function noticeForRoll(message, _options, userId) {
 }
 
 function noticeForEffect(effect, userId) {
-  if (game.user.id !== userId || !effect.modifiesActor || effect.pack) return;
+  if (game.user.id !== userId || !effect.modifiesActor || effect.pack || hiddenFromPlayers(effect)) return;
   const actor = effect.actor;
   if (!actor) return;
   const excluded = new Set(excludedFlags(effect));

@@ -1,13 +1,15 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {normalizeFlag, normalizeFlags} from "./rules.mjs";
 import {applyFlagChanges, suppressionMatcher, suppressesFlag} from "./flag-changes.mjs";
+import {ATTACK_RANGE_FLAGS} from "./attack-range.mjs";
+import {attackPenaltyFlags} from "./attack-penalties.mjs";
 
 export const EQUIPMENT_FLAGS = ["stored", "carried", "equipped", "off-hand", "main-hand", "two-hands"];
 const LIGHT_FLAGS = ["bright-light", "dim-light", "dark-light", "pitch-dark-light"];
 const CARD_RANKS = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "jack", "queen", "king", "ace"];
 const JOKER_RANKS = {96: "green-joker", 97: "blue-joker", 98: "black-joker", 99: "red-joker"};
 export const STANDARD_FLAGS = ["wounds", "fatigue", "distracted", "encumbered", "conviction", "joker", "attack", "damage", "trait", "opposed", "support", "test", "success", "fail", "critical-failure", "raise-1", "power-preparation", "power-maintain", "attribute", "skill", "power", "weapon", "melee", "ranged", "gear", "armor", "shield", "consumable", "edge", "hindrance", "ability", "ancestry", "wildcard", "extra", "agility", "smarts", "spirit", "strength", "vigor", ...EQUIPMENT_FLAGS,
-  ...LIGHT_FLAGS, ...LIGHT_FLAGS.slice(1).map(flag => `${flag}-penalty`),
+  "vehicle", ...ATTACK_RANGE_FLAGS, "range-penalty", "recoil", ...LIGHT_FLAGS, ...LIGHT_FLAGS.slice(1).map(flag => `${flag}-penalty`),
   ...["light", "medium", "heavy", "near-total"].flatMap(level => [`${level}-cover`, `${level}-cover-penalty`]),
   "shake-off", "opposed-roll", "card-face", "card-number", "card-joker", ...[...CARD_RANKS, ...Object.values(JOKER_RANKS)].map(rank => `card-${rank}`)];
 const physical = new Set(["weapon", "armor", "shield", "gear", "consumable"]);
@@ -56,8 +58,9 @@ export function automaticFlags(doc, token) {
     return normalizeFlags(flags);
   }
   if (doc?.documentName !== "Actor") return [];
-  const size = doc.type === "vehicle" ? doc.system?.size : doc.system?.stats?.size;
-  return normalizeFlags([ancestryFlag(doc), Number.isInteger(size) ? `size${size}` : "", ...actionCardFlags(doc, token)]);
+  const vehicle = doc.type === "vehicle";
+  const size = vehicle ? doc.system?.size : doc.system?.stats?.size;
+  return normalizeFlags([vehicle ? "vehicle" : "", ancestryFlag(doc), Number.isInteger(size) ? `size${size}` : "", ...actionCardFlags(doc, token)]);
 }
 
 export function ancestryFlag(doc) {
@@ -86,7 +89,7 @@ export function modifierFlags(modifier = {}) {
     "SWADE.Encumbered": "encumbered", "SWADE.Conv": "conviction", "SWADE.Joker": "joker"};
   const flags = Array.isArray(modifier.flags) || typeof modifier.flags === "string" ? modifier.flags
     : modifier.flags?.["swade-better-effects"]?.tags;
-  return normalizeFlags([label, ...normalizeFlags(flags), ...normalizeFlags(modifier.tags), ...Object.entries(canonical)
+  return normalizeFlags([label, ...normalizeFlags(flags), ...normalizeFlags(modifier.tags), ...attackPenaltyFlags(modifier), ...Object.entries(canonical)
     .filter(([key]) => label === key || label === globalThis.game?.i18n?.localize(key)).map(([, flag]) => flag)]);
 }
 

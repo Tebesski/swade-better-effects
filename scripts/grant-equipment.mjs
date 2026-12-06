@@ -1,5 +1,4 @@
-import {t as sbsI18n} from "./i18n.mjs";
-export function grantEquipmentState(item, requested, hand = sbsI18n("swade-better-effects.UI.default_37a8eec1ce"), occupied = new Set()) {
+export function grantEquipmentState(item, requested, hand = "default", occupied = new Set()) {
   const state = requested ?? item.system.equipStatus;
   if (state < 2 || !["weapon", "shield"].includes(item.type)) return state;
   const both = state === 5 || item.system.equipStatus === 5 || Number(item.system.hands) === 2;

@@ -5,6 +5,7 @@ export const MODIFY_FLAG_KEY = "sbe.modifyFlag";
 
 const scope = "swade-better-effects";
 const suppressionScopes = new WeakMap();
+const noChanges = Object.freeze([]);
 let nativeSuppressed = effect => !!effect.isSuppressed;
 export function setNativeSuppressionGetter(getter) { nativeSuppressed = getter; }
 
@@ -34,9 +35,9 @@ function available(effect) {
 
 function flagChanges(effect) {
   const changes = effect._source?.system?.changes ?? effect.system?.changes ?? [];
-  if (!changes.some(change => change.key === MODIFY_FLAG_KEY || change.key === SUPPRESS_KEY)) return [];
+  if (!changes.some(change => change.key === MODIFY_FLAG_KEY || change.key === SUPPRESS_KEY)) return noChanges;
   const conditions = effect.flags?.[scope]?.conditions ?? [];
-  if (!Array.isArray(conditions) || conditions.some((entry, index) => hasCondition(entry?.predicate) && entry.signature !== changeSignature(changes[index] ?? {}))) return [];
+  if (!Array.isArray(conditions) || conditions.some((entry, index) => hasCondition(entry?.predicate) && entry.signature !== changeSignature(changes[index] ?? {}))) return noChanges;
   return changes.filter((change, index) => [MODIFY_FLAG_KEY, SUPPRESS_KEY].includes(change.key) && !hasCondition(conditions[index]?.predicate))
     .flatMap(change => change.key === SUPPRESS_KEY
       ? suppressionFlags(change.value).map(flag => ({type: "subtract", flag, modifiersOnly: true}))
@@ -54,33 +55,59 @@ export function suppressionFlags(value) {
     .flatMap(entry => String(entry).split(",")).map(normalizePattern).filter(Boolean))].sort();
 }
 
-// Return a source component of the remaining suppression graph. Mutually
-// suppressing cycles stay suspended; their outgoing rules do not run.
-function sourceCycle(pending, outgoing, incoming) {
-  const indices = new Map(), low = new Map(), stack = [], onStack = new Set(), components = [];
-  let next = 0;
-  function visit(node) {
-    indices.set(node, next); low.set(node, next++); stack.push(node); onStack.add(node);
-    for (const target of outgoing.get(node)) {
-      if (!pending.has(target)) continue;
-      if (!indices.has(target)) { visit(target); low.set(node, Math.min(low.get(node), low.get(target))); }
-      else if (onStack.has(target)) low.set(node, Math.min(low.get(node), indices.get(target)));
+// The residual graph has no roots. Find its source strongly connected
+// components with iterative DFS so long chains and cycles fit on the heap.
+function sourceCycles(pending, outgoing, incoming) {
+  const visited = new Set(), finished = [];
+  for (const start of pending) {
+    if (visited.has(start)) continue;
+    const stack = [{node: start, edges: outgoing.get(start).values()}];
+    visited.add(start);
+    while (stack.length) {
+      const {node, edges} = stack.at(-1);
+      const {value: target, done} = edges.next();
+      if (done) {
+        stack.pop();
+        finished.push(node);
+      } else if (pending.has(target) && !visited.has(target)) {
+        visited.add(target);
+        stack.push({node: target, edges: outgoing.get(target).values()});
+      }
     }
-    if (low.get(node) !== indices.get(node)) return;
-    const component = new Set();
-    let member;
-    do { member = stack.pop(); onStack.delete(member); component.add(member); } while (member !== node);
-    components.push(component);
   }
-  for (const node of pending) if (!indices.has(node)) visit(node);
-  return components.find(component => [...component].every(node => [...incoming.get(node)].every(source => !pending.has(source) || component.has(source))));
+  const ids = new Map(), components = [];
+  while (finished.length) {
+    const start = finished.pop();
+    if (ids.has(start)) continue;
+    const id = components.length;
+    const members = [start];
+    ids.set(start, id);
+    for (const node of members) for (const source of incoming.get(node)) {
+      if (ids.has(source)) continue;
+      ids.set(source, id);
+      members.push(source);
+    }
+    components.push(members);
+  }
+  return components.flatMap((members, id) => members.every(node => {
+    for (const source of incoming.get(node)) if (ids.get(source) !== id) return false;
+    return true;
+  }) ? members : []);
 }
 
 function effectState(effects, grantsFlags = () => true) {
   const candidates = [...new Set(effects)].filter(available);
   const active = new Set(), suppressed = new Set();
-  const changes = new Map(candidates.map(effect => [effect, grantsFlags(effect) ? flagChanges(effect) : []]));
-  if (![...changes.values()].some(rows => rows.some(row => row.type === "subtract"))) return {active: new Set(candidates), suppressed, changes};
+  const changes = new Map();
+  const suppressors = [];
+  for (const effect of candidates) {
+    if (!grantsFlags(effect)) continue;
+    const rows = flagChanges(effect);
+    if (!rows.length) continue;
+    changes.set(effect, rows);
+    if (rows.some(row => row.type === "subtract")) suppressors.push(effect);
+  }
+  if (!suppressors.length) return {active: new Set(candidates), suppressed, changes};
   const incoming = new Map(candidates.map(effect => [effect, new Set()]));
   const outgoing = new Map(candidates.map(effect => [effect, new Set()]));
   const effectsByFlag = new Map();
@@ -99,7 +126,7 @@ function effectState(effects, grantsFlags = () => true) {
     }
     return wildcardTargets.get(flag);
   };
-  for (const source of candidates) for (const change of changes.get(source)) {
+  for (const source of suppressors) for (const change of changes.get(source)) {
     if (change.type !== "subtract") continue;
     for (const target of targetsFor(change.flag)) {
       if (source === target) continue;
@@ -107,14 +134,23 @@ function effectState(effects, grantsFlags = () => true) {
     }
   }
   const pending = new Set(candidates);
+  let roots = candidates.filter(node => !incoming.get(node).size);
   while (pending.size) {
-    const roots = [...pending].filter(node => ![...incoming.get(node)].some(source => pending.has(source)));
-    if (!roots.length) {
-      for (const node of sourceCycle(pending, outgoing, incoming)) { suppressed.add(node); pending.delete(node); }
-      continue;
+    const removed = roots.length ? [...roots] : sourceCycles(pending, outgoing, incoming);
+    if (roots.length) {
+      for (const root of roots) { active.add(root); pending.delete(root); }
+      for (const root of roots) for (const target of outgoing.get(root)) {
+        if (!pending.delete(target)) continue;
+        suppressed.add(target);
+        removed.push(target);
+      }
+    } else {
+      for (const node of removed) { suppressed.add(node); pending.delete(node); }
     }
-    for (const root of roots) { active.add(root); pending.delete(root); }
-    for (const root of roots) for (const target of outgoing.get(root)) if (pending.delete(target)) suppressed.add(target);
+    roots = [];
+    for (const node of removed) for (const target of outgoing.get(node)) {
+      if (pending.has(target) && incoming.get(target).delete(node) && !incoming.get(target).size) roots.push(target);
+    }
   }
   return {active, suppressed, changes};
 }
@@ -132,7 +168,7 @@ export function applyFlagChanges(flags, effects = []) {
   const {active, changes} = effectState(effects);
   for (const effect of active) {
     add.push(...effectFlags(effect));
-    for (const change of changes.get(effect)) {
+    for (const change of changes.get(effect) ?? noChanges) {
       if (change.type === "add") add.push(change.flag);
       else if (change.type === "subtract" && !change.modifiersOnly) remove.push(change.flag);
     }
@@ -146,7 +182,9 @@ export function suppressionMatcher(effects) {
   if (!candidates.some(hasSuppressionRule)) return null;
   const {active, changes} = effectState(candidates);
   const patterns = new Set();
-  for (const effect of active) for (const change of changes.get(effect)) if (change.type === "subtract") patterns.add(change.flag);
+  for (const [effect, rows] of changes) {
+    if (active.has(effect)) for (const change of rows) if (change.type === "subtract") patterns.add(change.flag);
+  }
   if (!patterns.size) return null;
   const wildcards = [...patterns].filter(flag => flag.includes("*")).map(flagMatcher);
   return flag => patterns.has(flag) || wildcards.some(match => match(flag));

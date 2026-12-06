@@ -3,8 +3,11 @@ import {MODULE_ID} from "./constants.mjs";
 import {collectEffectRules, collectRules} from "./effects.mjs";
 import {rollTarget} from "./flags.mjs";
 import {damageRuleKey, matchingDamageRules} from "./rules.mjs";
+import {rollFlagsAtTarget} from "./attack-range.mjs";
 
 export function damageRulesForTarget(context, actor, token) {
+  const roll = rollFlagsAtTarget(context, token?.document?.uuid ?? token?.uuid);
+  if (roll !== context.roll) context = {...context, roll};
   const {item, flags: target} = rollTarget(context, token, actor);
   const resolvedContext = {...context, hasRoll: true, target};
   const defenderRules = item ? collectEffectRules(item.effects, target)

@@ -1,10 +1,27 @@
-<section class="standard-form"><h3>{{actor.name}}</h3>
-  <div class="form-group"><label>{{localize "swade-better-effects.UI.Rolleddamage_d091d80a3f"}}</label><input type="number" name="damage" value="{{damage}}" min="0" required></div>
-  <div class="form-group"><label>{{localize "swade-better-effects.UI.Armorpiercing_3997da7298"}}</label><input type="number" name="ap" value="{{ap}}" min="0" required></div>
-  <button type="submit">{{localize "swade-better-effects.UI.Recalculate_071b975857"}}</button>
+<section class="standard-form sbe-damage-resolver"><h3>{{actor.name}}</h3>
+  <div class="form-group"><label>{{localize "swade-better-effects.UI.Rolleddamage_d091d80a3f"}}</label><input type="number" name="damage" value="{{damage}}" min="0" required {{#if damageCommitted}}readonly{{/if}}></div>
+  <div class="form-group"><label>{{localize "swade-better-effects.UI.Armorpiercing_3997da7298"}}</label><input type="number" name="ap" value="{{ap}}" min="0" required {{#if damageCommitted}}readonly{{/if}}></div>
+  <label class="form-group"><span>{{localize "SWADE.HeavyWeapon"}}</span><span class="form-fields">
+    <input type="checkbox" name="heavyWeapon" {{checked heavyWeapon}} {{#if damageCommitted}}disabled{{/if}}>
+  </span></label>
+  <details class="sbe-damage-breakdown" {{#if breakdownOpen}}open{{/if}}>
+    <summary>{{localize "swade-better-effects.Damage.Breakdown"}}</summary>
+    {{#if breakdown}}{{{breakdown}}}{{else}}<div>{{localize "swade-better-effects.Damage.NoDice"}}</div>{{/if}}
+  </details>
+  <button type="button" data-action="recalculate" {{#if damageCommitted}}disabled{{/if}}>{{localize "swade-better-effects.UI.Recalculate_071b975857"}}</button>
   {{> "modules/swade-better-effects/templates/damage-summary.hbs"}}
-  <h3>{{#if remaining}}{{remaining}} {{localize "swade-better-effects.UI.wounds_65b678126c"}}{{else}}{{#if attemptedSoak}}{{localize "swade-better-effects.UI.Allwoundssoaked_67fab4e097"}}{{else}}{{result.status}}{{/if}}{{/if}}</h3>
+  <div class="sbe-damage-outcome" role="status">
+    {{#if shaken}}
+      <span class="sbe-damage-shaken"><img src="systems/swade/assets/icons/status/status_shaken.svg" alt="">{{localize "SWADE.Shaken"}}</span>
+      {{#if remaining}}
+        <span>+</span>
+        <span class="sbe-damage-wounded"><img src="systems/swade/assets/icons/status/status_bleeding_out.svg" alt="">{{localize "swade-better-effects.Damage.Wounded" count=remaining}}</span>
+      {{/if}}
+    {{else}}
+      {{#if attemptedSoak}}{{localize "swade-better-effects.UI.Allwoundssoaked_67fab4e097"}}{{else}}{{localize "swade-better-effects.Damage.NoEffect"}}{{/if}}
+    {{/if}}
+  </div>
   {{#if attemptedSoak}}<p>{{localize "swade-better-effects.UI.Bestsoak_9f5d007f41"}} {{bestSoak}} {{localize "swade-better-effects.UI.wounds_69b4fc147a"}}</p>{{/if}}
-  {{#if canSoak}}<div class="sbe-presets"><button type="button" data-action="bennySoak" {{#unless canSpendBenny}}disabled{{/unless}}>{{localize "swade-better-effects.UI.SpendBennytoSoak_af89b8b52d"}}</button><button type="button" data-action="freeSoak">{{localize "swade-better-effects.UI.FreeSoak_b125cb89ed"}}</button></div>{{/if}}
+  {{#if canSoak}}<div class="sbe-damage-actions"><button type="button" data-action="bennySoak" {{#unless canSpendBenny}}disabled{{/unless}}>{{localize "swade-better-effects.UI.SpendBennytoSoak_af89b8b52d"}}</button><button type="button" data-action="freeSoak">{{localize "swade-better-effects.UI.FreeSoak_b125cb89ed"}}</button></div>{{/if}}
   <footer class="form-footer"><button type="button" data-action="dismiss">{{localize "swade-better-effects.UI.Cancel_19766ed6cc"}}</button><button type="button" data-action="take">{{localize "swade-better-effects.UI.Applyresult_b95268aedc"}}</button></footer>
 </section>

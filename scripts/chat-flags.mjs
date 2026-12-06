@@ -32,9 +32,22 @@ function accordion(label, className) {
 export function messageTargets(message, context) {
   const scene = game.scenes.get(message.speaker?.scene) ?? canvas.scene;
   const toolsTargets = message.flags?.["swade-tools"]?.usetarget;
-  const uuids = toolsTargets ? String(toolsTargets).split(",").map(id => scene?.tokens.get(id)?.uuid)
-    : message.getFlag("swade", "targets")?.map(target => target.uuid) ?? context.targetUuids ?? [];
+  const saved = message.getFlag("swade", "targets");
+  const legacy = toolsTargets ? String(toolsTargets).split(",").map(id => scene?.tokens.get(id)?.uuid) : null;
+  const uuids = message.flags?.["swade-better-combat"]?.attack || message.flags?.["swade-better-combat"]?.damage
+    ? saved?.map(target => target.uuid) ?? context.targetUuids ?? []
+    : legacy ?? saved?.map(target => target.uuid) ?? context.targetUuids ?? [];
   return [...new Set(uuids.filter(Boolean))].map(uuid => foundry.utils.fromUuidSync(uuid)).filter(Boolean);
+}
+
+export function refreshMountedChatMessage(message) {
+  if (!message || message.visible === false || message.isContentVisible === false) return;
+  const selector = `.message[data-message-id="${CSS.escape(message.id)}"]`;
+  for (const chat of [ui.chat, ui.chat?.popout]) {
+    if (chat?.rendered && chat.element.querySelector(selector)) {
+      return chat.updateMessage(message, {notify: false});
+    }
+  }
 }
 
 export function renderChatFlags(message, html, context) {

@@ -10,8 +10,10 @@ import {opposedResult} from "./opposed-context.mjs";
 import {opposedTN} from "./opposed.mjs";
 import {openRollRequestLibrary, registerRollRequestSettings, savedRollRequests, saveRollRequest} from "./request-library.mjs";
 import {lingeringDamageRoll, openDamageRequest} from "./damage.mjs";
+import {damageResolution, lingeringDamageMessage} from "./inline-damage.mjs";
 import {lingeringRollAction} from "./lingering.mjs";
 import {rollRestricted} from "./restrictions.mjs";
+import {refreshMountedChatMessage} from "./chat-flags.mjs";
 
 const attributes = () => Object.entries(CONFIG.SWADE.attributes).map(([key, value]) => ({key, name: game.i18n.localize(value.long)}));
 const setting = () => game.modules.get("swade-better-setting");
@@ -21,6 +23,18 @@ export function openRollRequest(template, {fresh = false} = {}) {
   if (!game.user.isGM) { ui.notifications.warn(sbsI18n("swade-better-effects.UI.OnlyaGMorAssistantGM_e48a37e44f")); return; }
   if (composer?.rendered) { if (fresh) composer.reset(); else if (template) composer.load(template); composer.bringToFront(); return composer; }
   composer = new RollRequestComposer(); if (template) composer.load(template, false); composer.render({force: true}); return composer;
+}
+
+export function openBoundRollRequest(template, {actor, token}) {
+  if (!game.user.isGM || !actor) return;
+  const app = new RollRequestComposer();
+  app.load(template, false);
+  app.sendRequest = request => postApplicationRequest(request, {
+    actor, token, name: game.user.name,
+    whisper: request.recipients.length ? [...new Set([game.user.id, ...request.recipients])] : [],
+  });
+  app.render({force: true});
+  return app;
 }
 
 export function configureRollRequest(values, onSave, {previewTargetNumber} = {}) {
@@ -124,7 +138,7 @@ class RollRequestComposer extends foundry.applications.api.HandlebarsApplication
       return;
     }
     const request = this.read(data);
-    await generateRollRequest(request);
+    await (this.sendRequest ?? generateRollRequest)(request);
     await this.close();
   }
   async _onClose(options) { if (composer === this) composer = undefined; await super._onClose(options); }
@@ -144,7 +158,7 @@ export function installRollRequests() {
     for (const id of ids) {
       const message = game.messages.get(id);
       const request = message?.getFlag(MODULE_ID, "context")?.request;
-      if (request?.lingering && request.actorUuid === actor.uuid) void ui.chat.updateMessage(message, {notify: false});
+      if (request?.lingering && request.actorUuid === actor.uuid) void refreshMountedChatMessage(message);
     }
   };
   Hooks.on("updateActor", (actor, changes) => {
@@ -428,10 +442,12 @@ function renderLingeringResult(message, summary) {
     note.append(details);
     const tokenUuid = damage.context.targetUuids[0];
     const token = tokenUuid ? foundry.utils.fromUuidSync(tokenUuid) : null;
-    if (token?.actor?.isOwner) {
+    if (game.user.isGM && token?.actor?.isOwner) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = sbsI18n("swade-better-effects.UI.ResolveDamage_4fca3904bf");
+      const resolvedDamage = lingeringDamageMessage(message, token, damage.roll);
+      button.disabled = !!damageResolution(resolvedDamage, token)?.final;
       button.addEventListener("click", () => openDamageRequest({messageUuid: message.uuid, tokenUuid})
         .catch(error => ui.notifications.error(error.message, {console: true})));
       note.append(button);

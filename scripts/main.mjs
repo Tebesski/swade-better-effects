@@ -1,16 +1,19 @@
 import {t as sbsI18n} from "./i18n.mjs";
+import {filterSuppressedModifiers} from "./default-flags.mjs";
 import {EFFECT_TYPE, ICON, MODULE_ID, TEMPLATE} from "./constants.mjs";
 import {normalizeFlag, normalizeFlags, testPredicate, resolveDamage, resolveTrait} from "./rules.mjs";
 import {DocumentFlagsEditor, FlagLibrary, catalogFlags, documentFlags, injectFlagField, registerFlagHooks} from "./flags.mjs";
 import {EffectItemSheet, editEffectSource, initialTemplateEffect, initializeWizard, injectEditorButtons, openAegis} from "./editors.mjs";
 import {applyEffectTemplate, applyToSelected, collectRules, installConditionGate, installSheetDrops, registerCanvasDrops, wrapMethod} from "./effects.mjs";
 import {makeContext, messageContext, registerRollHooks, tagRoll, traitAdjustment} from "./roll-context.mjs";
-import {initializeTargetedDamage, openDamageRequest, prepareDamage, renderDamageMessage, resolveMessageDamage} from "./damage.mjs";
+import {applyAutomaticDamage, openDamageRequest, prepareDamage, renderDamageMessage, resolveMessageDamage} from "./damage.mjs";
 import {initializeSwadeTools} from "./swade-tools.mjs";
 import {installMapDialog} from "./map.mjs";
 import {installEffectSuppression} from "./suppression.mjs";
-import {installOpposedRolls, openOpposedRoll} from "./opposed.mjs";
-import {buildRollRequest, configureRollRequest, generateRollRequest, installRollRequests, openRollRequest, renderRollRequest, rollRequestedTrait} from "./requests.mjs";
+import {installOpposedRolls, managesAttackRows, openOpposedRoll} from "./opposed.mjs";
+import {automaticDamageCardUpdates, inlineDamageMessage, rollInlineDamage, saveTemplateDamage} from "./inline-damage.mjs";
+import {snapshotDamageFormulas} from "./damage-formulas.mjs";
+import {buildRollRequest, configureRollRequest, generateRollRequest, installRollRequests, openBoundRollRequest, openRollRequest, postApplicationRequest, renderRollRequest, rollRequestedTrait} from "./requests.mjs";
 import {migrateRollRequestLibrary, openRollRequestLibrary} from "./request-library.mjs";
 import {powerRollModifier, setPowerPreparation} from "./power-rolls.mjs";
 import {effectCatalog, pickEffect, registerEffectPicker} from "./effect-picker.mjs";
@@ -20,10 +23,15 @@ import {registerImmunityNotices} from "./immunity-notices.mjs";
 import {registerLingeringEffects} from "./lingering.mjs";
 import {registerEffectDurations} from "./effect-duration.mjs";
 import {installEffectText} from "./effect-text.mjs";
-import {registerApplications} from "./applications.mjs";
+import {registerApplications, runDefensiveApplications, snapshotItemApplications} from "./applications.mjs";
+import {openCombatAbilities} from "./combat-abilities.mjs";
 import {installEffectImports} from "./effect-import.mjs";
 import {installRestrictions} from "./restrictions.mjs";
 import {initializeTemplateCopy} from "./effect-template.mjs";
+import {registerTileLights} from "./light.mjs";
+import {activeVisorTint, registerSenseVision} from "./sense-vision.mjs";
+import {installEffectVisibility} from "./visibility.mjs";
+import {registerOnsets} from "./onset.mjs";
 
 class EffectTemplateData extends foundry.abstract.TypeDataModel {
   static defineSchema() { return {description: new foundry.data.fields.HTMLField()}; }
@@ -55,6 +63,10 @@ Hooks.once("init", () => {
   installRollRequests();
   registerLingeringEffects();
   registerEffectDurations();
+  installEffectVisibility();
+  registerOnsets();
+  registerTileLights();
+  registerSenseVision();
   registerApplications();
   Hooks.on("preCreateItem", item => {
     if (item.type !== EFFECT_TYPE) return;
@@ -79,12 +91,16 @@ Hooks.once("setup", async () => {
   });
   game.modules.get(MODULE_ID).api = Object.freeze({normalizeFlag, normalizeFlags, testPredicate, resolveDamage, collectRules, prepareDamage,
     openAegis, editEffectSource, applyEffectTemplate, applyToSelected, resolveMessageDamage, tagRoll, getFlags: documentFlags, catalogFlags, getRollContext: messageContext, resolveTrait, traitAdjustment,
-    openFlagLibrary: () => new FlagLibrary().render({force: true}), openOpposedRoll, openRollRequest, openRollRequestLibrary, rollRequestedTrait,
-    buildRollRequest, configureRollRequest, generateRollRequest, makeRollContext: makeContext, powerRollModifier, setPowerPreparation, effectCatalog, pickEffect});
+    openFlagLibrary: () => new FlagLibrary().render({force: true}), openOpposedRoll, managesAttackRows, openRollRequest, openBoundRollRequest, openRollRequestLibrary, rollRequestedTrait,
+    buildRollRequest, configureRollRequest, generateRollRequest, postApplicationRequest, makeRollContext: makeContext, powerRollModifier, setPowerPreparation, effectCatalog, pickEffect,
+    saveTemplateDamage, inlineDamageMessage, rollInlineDamage, openCombatAbilities, snapshotItemApplications, runDefensiveApplications, activeVisorTint,
+    filterSuppressedModifiers, applyAutomaticDamage, automaticDamageCardUpdates, snapshotDamageFormulas});
   await foundry.applications.handlebars.loadTemplates([`${TEMPLATE}/damage-summary.hbs`, `${TEMPLATE}/effect-reference.hbs`]);
 });
 
-Hooks.once("ready", () => Promise.all([initializeTargetedDamage(), initializeSwadeTools()]));
+Hooks.once("ready", () => {
+  if (!game.modules.get("swade-better-combat")?.active) return initializeSwadeTools();
+});
 Hooks.once("ready", () => { if (game.user.isGM && (!game.users.activeGM || game.users.activeGM.id === game.user.id)) migrateRollRequestLibrary().catch(error => ui.notifications.error(error.message, {console: true})); });
 Hooks.on("renderApplicationV2", (app, html) => { injectFlagField(app, html); injectEditorButtons(app, html); });
 Hooks.on("getHeaderControlsApplicationV2", (app, controls) => {
@@ -95,9 +111,16 @@ Hooks.on("getHeaderControlsApplicationV2", (app, controls) => {
 });
 Hooks.on("renderChatMessageHTML", renderDamageMessage);
 Hooks.on("renderChatMessageHTML", renderRollRequest);
+let damageDialogRefresh = false;
 Hooks.on("targetToken", user => {
-  if (user !== game.user) return;
-  for (const app of foundry.applications.instances.values()) {
-    if (app instanceof game.swade.RollDialog && app.isDamageRoll) void app.render();
-  }
+  if (user !== game.user || damageDialogRefresh) return;
+  damageDialogRefresh = true;
+  requestAnimationFrame(() => {
+    damageDialogRefresh = false;
+    for (const app of foundry.applications.instances.values()) {
+      if (app instanceof game.swade.RollDialog && app.rendered && app.isDamageRoll) {
+        void app.render().catch(error => console.error(MODULE_ID, error));
+      }
+    }
+  });
 });

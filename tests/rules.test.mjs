@@ -1,10 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {normalizeFlag, normalizeFlags, validatePredicate, testPredicate, emptyPredicate, changeSignature, conditionFor, resolveDamage, calculateWounds, isOwnerCondition} from "../scripts/rules.mjs";
+import {normalizeFlag, normalizeFlags, validatePredicate, testPredicate, emptyPredicate, changeSignature, conditionFor, resolveDamage, resolveTrait, calculateWounds, isOwnerCondition} from "../scripts/rules.mjs";
+import {changeGroups} from "../scripts/change-presets.mjs";
 
 const flag = (name, source = "roll") => ({op: "flag", source, flag: name});
 const rule = (selector, value, predicate = emptyPredicate(), type = "add", extra = {}) => ({selector, type, value, predicate, ...extra});
 const resolve = extra => resolveDamage({damage: 12, toughness: 6, armor: 2, ap: 0, context: {hasRoll: true, roll: ["fire"], target: [], attacker: [], item: []}, ...extra});
+
+test("translated labels do not change preset keys or roll behavior", t => {
+  const previous = globalThis.game;
+  t.after(() => { globalThis.game = previous; });
+  globalThis.game = {i18n: {localize: key => `Translated ${key}`}};
+  const kinds = ["targetAttackRanged", "gangUpAttack", "gangUpDefend", "targetDamage"];
+  const globalModPresets = kinds.map(kind => ({key: `system.stats.globalMods.${kind}`, label: kind}));
+  assert.deepEqual(changeGroups({globalModPresets, otherPresets: []}).global.flatMap(group => group.options), globalModPresets);
+  assert.equal(resolveTrait({context: {roll: ["attack", "gang-up"]}, attackerRules: [rule("global:gangUpAttack", 2)]}).value, 2);
+  assert.equal(resolve({defenderRules: [rule("target-roll:targetDamage", -2)]}).damage, 10);
+});
 
 test("owner-only Armor conditions prepare normally; roll-dependent and virtual rules remain deferred", () => {
   const change = {key: "system.stats.toughness.armor"};
@@ -23,6 +35,15 @@ test("flags normalize accents, punctuation and duplicate entries", () => {
   assert.deepEqual(normalizeFlags(["FIRE", "Silver, fire", "", "Cold Iron"]), ["cold-iron", "fire", "silver"]);
   assert.equal(normalizeFlag("----"), "");
   assert.ok(normalizeFlag("x".repeat(200)).length <= 80);
+});
+test("wildcards match ordered, nonoverlapping parts without rescanning alternate splits", () => {
+  const context = roll => ({hasRoll: true, roll});
+  assert.equal(testPredicate(flag("ab*b"), context(["ab"])), false);
+  assert.equal(testPredicate(flag("ab*b"), context(["abb"])), true);
+  assert.equal(testPredicate(flag("*aa*aa*"), context(["aaa"])), false);
+  assert.equal(testPredicate(flag("*fire*ward*"), context(["fireproof-warding"])), true);
+  assert.equal(testPredicate(flag("*fire*ward*"), context(["ward-for-fire"])), false);
+  assert.equal(testPredicate(flag("a*".repeat(30) + "b*"), context(["a".repeat(80)])), false);
 });
 test("ALL, ANY and nested NOT predicates", () => {
   const p = {op: "all", children: [flag("fire"), {op: "any", children: [flag("elf", "target"), flag("insect", "target")]}, {op: "not", child: flag("silver")}]};

@@ -1,6 +1,9 @@
 import {filterSuppressedModifiers, isFlagSuppressed, isGear, itemGrantsFlags} from "./default-flags.mjs";
 import {hasSuppressionRule, resolveEffectState, scopedSuppression, setNativeSuppressionGetter, withSuppressionScope} from "./flag-changes.mjs";
-import {wrapMethod} from "./effects.mjs";
+import {withEffectPreparation, wrapMethod} from "./effects.mjs";
+import {expandSenseChanges} from "./sense.mjs";
+import {firingAction, isActionRecoil} from "./attack-penalties.mjs";
+import {normalizeFlags} from "./rules.mjs";
 
 export function installEffectSuppression() {
   const proto = CONFIG.ActiveEffect.documentClass.prototype;
@@ -23,7 +26,11 @@ export function installEffectSuppression() {
     }).has(this);
   }});
   wrapMethod(CONFIG.Actor.documentClass.prototype, "applyActiveEffects", function (original, ...args) {
-    return withSuppressionScope(this, () => original(...args));
+    return withSuppressionScope(this, () => withEffectPreparation(this, () => {
+      const result = original(...args);
+      expandSenseChanges(this.tokenActiveEffectChanges);
+      return result;
+    }));
   });
   wrapMethod(CONFIG.Actor.documentClass.prototype, "calcFatiguePenalties", function (original, ...args) {
     return isFlagSuppressed(this, "fatigue") ? 0 : original(...args);
@@ -34,8 +41,15 @@ export function installEffectSuppression() {
   wrapMethod(CONFIG.Actor.documentClass.prototype, "calcStatusPenalties", function (original, ...args) {
     return isFlagSuppressed(this, "distracted") ? 0 : original(...args);
   });
-  wrapMethod(CONFIG.Actor.documentClass.prototype, "getTraitRollModifiers", function (original, ...args) {
-    return filterSuppressedModifiers(this, original(...args));
+  wrapMethod(CONFIG.Actor.documentClass.prototype, "getTraitRollModifiers", function (original, die, options, ...args) {
+    const modifiers = original(die, options, ...args);
+    const action = firingAction(options?.item, options);
+    if (action) {
+      const actionMod = options.additionalMods?.find(mod => isActionRecoil(action, mod));
+      const index = modifiers.indexOf(actionMod);
+      if (index >= 0) modifiers[index] = {...actionMod, tags: normalizeFlags([...normalizeFlags(actionMod.tags), "recoil"])};
+    }
+    return filterSuppressedModifiers(this, modifiers);
   });
   // Work on the prepared modifier lists, preserving counters and stored data.
   // This also covers modifiers supplied directly by other modules.

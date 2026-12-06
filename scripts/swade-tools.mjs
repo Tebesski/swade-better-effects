@@ -11,6 +11,7 @@ import {rollRestricted} from "./restrictions.mjs";
 import {moduleScriptBase} from "./module-imports.mjs";
 import {setInlineAttackOutcome, setInlineDamageDefense} from "./inline-damage.mjs";
 import {toolsDamageHits} from "./inline-damage-data.mjs";
+import {firingAction, isActionRecoil} from "./attack-penalties.mjs";
 
 // Keep SWADE Tools' target labels, application handlers, and soak workflow. Supply an
 // equivalent defense only while its synchronous target calculation is running.
@@ -30,7 +31,10 @@ export async function initializeSwadeTools() {
       return {armor, toughness: actor.system.stats.toughness.value - gb.getArmorArea(actor) + armor};
     });
     wrapMethod(CharRoll.prototype, "addModifier", function (original, value, label) {
-      if (isModifierSuppressed(this.actor, {label})) return;
+      const action = firingAction(this.item, {action: this.action});
+      const modifier = {label, value};
+      if (isActionRecoil(action, modifier)) modifier.tags = ["recoil"];
+      if (isModifierSuppressed(this.actor, modifier)) return;
       return original(value, label);
     });
     wrapMethod(CharRoll.prototype, "baseModifiers", function (original, damage = false) {
@@ -72,11 +76,13 @@ export async function initializeSwadeTools() {
     wrapMethod(BasicRoll.prototype, "buildRoll", async function (original, die, wild, modifier, rof) {
       if (!this.actor || !this.skillName && !this.sbeAttribute) return original(die, wild, modifier, rof);
       const skill = this.actor.items.find(item => item.type === "skill" && item.name === this.skillName);
-      const context = makeContext(this.actor, this.item, [], {kind: "trait", skill, attribute: this.sbeAttribute ?? skill?.system.attribute});
-      const target = canvas.tokens?.get(this.usetarget) ?? game.user.targets.first();
+      const rangeTargets = String(this.usetarget ?? "").split(",").map(id => canvas.tokens?.get(id)?.document).filter(Boolean);
+      const target = rangeTargets[0] ?? game.user.targets.first();
+      const context = makeContext(this.actor, this.item, [], {kind: "trait", skill, attribute: this.sbeAttribute ?? skill?.system.attribute,
+        action: this.action, rangeTargets: rangeTargets.length ? rangeTargets : undefined});
       const result = traitAdjustment(context, target, {includeDefender: !this.item});
       context.traitApplied = result.value;
-      context.traitTargetUuid = !this.item ? target?.document.uuid : null;
+      context.traitTargetUuid = !this.item ? (target?.document ?? target)?.uuid ?? null : null;
       for (const mod of result.applied) this.reasons.push(`${mod.label}: ${mod.value}`);
       const roll = await original(die, wild, Number(modifier || 0) + result.value, rof);
       setRollContext(roll, context);

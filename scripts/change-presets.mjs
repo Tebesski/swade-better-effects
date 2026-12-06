@@ -1,7 +1,7 @@
 import {t as sbsI18n} from "./i18n.mjs";
 export const TARGET_ROLL_PREFIX = "sbe.targetRoll.";
 import {MODIFY_FLAG_KEY} from "./flag-changes.mjs";
-import {ADD_ITEM_KEY, APPLICATION_KEY, DEFENSES, MAP_KEY, RESTRICT_KEY, SUPPRESS_KEY} from "./constants.mjs";
+import {ADD_ITEM_KEY, APPLICATION_KEY, DEFENSES, LIGHT_KEY, MAP_KEY, RESTRICT_KEY, SENSE_KEY, SUPPRESS_KEY} from "./constants.mjs";
 export const globalKind = key => key.startsWith(TARGET_ROLL_PREFIX) ? key.slice(TARGET_ROLL_PREFIX.length)
   : key.startsWith("system.stats.globalMods.") ? key.slice("system.stats.globalMods.".length) : null;
 
@@ -10,9 +10,9 @@ export function changeGroups(context) {
   const byKinds = kinds => kinds.flatMap(kind => globals.filter(p => globalKind(p.key) === kind));
   const group = (id, label, options) => ({id, label, options});
   const global = [group("traits", sbsI18n("swade-better-effects.UI.Traits_e0ab4adb01"), byKinds(["trait", "agility", "smarts", "spirit", "strength", "vigor"])),
-    group("attack", sbsI18n("swade-better-effects.UI.Attack_4cd548f3cc"), byKinds(["attack", sbsI18n("swade-better-effects.UI.targetAttack_c5d6dea11e"), sbsI18n("swade-better-effects.UI.targetAttackRanged_9746a5c459"), sbsI18n("swade-better-effects.UI.targetAttackMelee_6dd7303d1e")])),
-    group("gang-up", sbsI18n("swade-better-effects.UI.GangUp_1ecd1742d9"), byKinds([sbsI18n("swade-better-effects.UI.gangUpAttack_9d89bd6160"), sbsI18n("swade-better-effects.UI.gangUpDefend_d7d7ef8376")])),
-    group("damage", sbsI18n("swade-better-effects.UI.Damage_0c874f581a"), byKinds(["damage", sbsI18n("swade-better-effects.UI.targetDamage_ed94a59477")])),
+    group("attack", sbsI18n("swade-better-effects.UI.Attack_4cd548f3cc"), byKinds(["attack", "targetAttack", "targetAttackRanged", "targetAttackMelee"])),
+    group("gang-up", sbsI18n("swade-better-effects.UI.GangUp_1ecd1742d9"), byKinds(["gangUpAttack", "gangUpDefend"])),
+    group("damage", sbsI18n("swade-better-effects.UI.Damage_0c874f581a"), byKinds(["damage", "targetDamage"])),
     ...byKinds(["ap"]).map(p => group("ap", p.label, [p]))].filter(g => g.options.length);
   const other = [];
   const claimed = new Set();
@@ -34,6 +34,8 @@ export function changeGroups(context) {
     group("flag", sbsI18n("swade-better-effects.UI.FlagRules_c7616a59e0"), [{key: MODIFY_FLAG_KEY, label: sbsI18n("swade-better-effects.UI.FlagRules_c7616a59e0")}]),
     group("suppress", sbsI18n("swade-better-effects.UI.Suppress_60b199879b"), [{key: SUPPRESS_KEY, label: sbsI18n("swade-better-effects.UI.Suppress_60b199879b")}]),
     ...Object.entries(DEFENSES).map(([key, {selector, label}]) => group(selector, label, [{key, label}])),
+    group("light", sbsI18n("swade-better-effects.Light.Label"), [{key: LIGHT_KEY, label: sbsI18n("swade-better-effects.Light.Label")}]),
+    group("sense", sbsI18n("swade-better-effects.Sense.Label"), [{key: SENSE_KEY, label: sbsI18n("swade-better-effects.Sense.Label")}]),
     group("add-item", sbsI18n("swade-better-effects.UI.AddItem_054bcbbe57"), [{key: ADD_ITEM_KEY, label: sbsI18n("swade-better-effects.UI.AddItem_054bcbbe57")}]),
     group("application", sbsI18n("swade-better-effects.UI.Application_e7ad522ea3"), [{key: APPLICATION_KEY, label: sbsI18n("swade-better-effects.UI.Application_e7ad522ea3")}])
   ];

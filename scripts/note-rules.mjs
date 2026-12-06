@@ -1,3 +1,4 @@
+import {rollFlagsAtTarget} from "./attack-range.mjs";
 import {t as sbsI18n} from "./i18n.mjs";
 import {normalizeFlags, selectorForKey, testPredicate} from "./rules.mjs";
 
@@ -42,7 +43,8 @@ export function resolveRollNotes({context, attackerNotes = [], targets = []}) {
   const result = [], seen = new Set();
   const append = (note, incoming, target = {}) => {
     if (!note.html?.trim() || !matchesRoll(note.selector, context, incoming)) return;
-    if (!testPredicate(note.predicate, {...context, target: target.flags ?? [], actor: note.ownerFlags ?? []})) return;
+    if (!testPredicate(note.predicate, {...context, roll: rollFlagsAtTarget(context, target.uuid),
+      target: target.flags ?? [], actor: note.ownerFlags ?? []})) return;
     const id = `${incoming ? target.uuid : "source"}:${note.id}`;
     if (seen.has(id)) return;
     seen.add(id);

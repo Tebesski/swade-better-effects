@@ -1,0 +1,74 @@
+<div class="standard-form sbe-sense-config">
+  {{#if previewToken}}
+    <p class="hint">{{localize "swade-better-effects.Sense.Preview" name=previewToken}}</p>
+  {{else}}
+    <p class="hint">{{localize "swade-better-effects.Sense.PreviewUnavailable"}}</p>
+  {{/if}}
+  <label class="form-group">
+    <span>{{localize "swade-better-effects.Sense.Vision"}}</span>
+    <select name="enabled">{{selectOptions states selected=selected}}</select>
+  </label>
+  <label class="form-group">
+    <span>{{localize "swade-better-effects.Sense.VisionMode"}}</span>
+    <select name="visionMode">{{selectOptions visionModes selected=rule.visionMode}}</select>
+  </label>
+  <label class="form-group">
+    <span>{{localize "swade-better-effects.Sense.Angle"}}</span>
+    <input type="number" name="angle" value="{{rule.angle}}" min="0" max="360" step="any"
+      placeholder="{{localize 'swade-better-effects.Sense.Inherit'}}">
+  </label>
+  <label class="form-group">
+    <span>{{localize "swade-better-effects.Sense.Range"}}</span>
+    <input type="number" name="visionRange" value="{{rule.range}}" min="0" step="0.01"
+      placeholder="{{localize 'swade-better-effects.Sense.Inherit'}}">
+  </label>
+  <fieldset class="sbe-sense-detection">
+    <legend>{{localize "swade-better-effects.Sense.DetectionModes"}}</legend>
+    {{#each detectionModes}}
+      <div class="sbe-sense-detection-row" data-sbe-detection="{{id}}">
+        <label for="{{../inputId}}-detection-{{index}}">{{label}}</label>
+        <select name="detection-{{index}}" id="{{../inputId}}-detection-{{index}}">
+          {{selectOptions ../states selected=state}}
+        </select>
+        <input type="number" name="range-{{index}}" value="{{range}}" min="0" step="0.01"
+          aria-label="{{localize 'swade-better-effects.Sense.ModeRange' mode=label}}"
+          placeholder="{{localize 'swade-better-effects.Sense.Unlimited'}}">
+      </div>
+    {{/each}}
+  </fieldset>
+  <label class="form-group">
+    <span>{{localize "swade-better-effects.Sense.Visor"}}</span>
+    <select name="visor">{{selectOptions visors selected=rule.visor}}</select>
+  </label>
+  <label class="form-group">
+    <span>{{localize "swade-better-effects.Sense.Intensity"}}</span>
+    <span class="form-fields">
+      <input type="range" name="intensity" min="0" max="100" value="{{rule.intensity}}">
+      <output>{{rule.intensity}}%</output>
+    </span>
+  </label>
+  <details class="sbe-vcr-options" data-vcr-options hidden>
+    <summary>{{localize "swade-better-effects.Sense.Vcr.Settings"}}</summary>
+    <div class="standard-form">
+      <label class="form-group">
+        <span>{{localize "swade-better-effects.Sense.Vcr.Tint"}}</span>
+        <select name="vcr-tint">{{selectOptions tints selected=vcr.tint}}</select>
+      </label>
+      <fieldset class="sbe-vcr-effects">
+        <legend>{{localize "swade-better-effects.Sense.Vcr.Effects"}}</legend>
+        {{#each vcrEffects}}
+          <label><input type="checkbox" name="vcr-{{id}}" {{checked checked}}> {{label}}</label>
+        {{/each}}
+      </fieldset>
+      {{#each vcrAdjustments}}
+        <div class="form-group">
+          <label for="{{../inputId}}-vcr-{{id}}">{{label}}</label>
+          <div class="form-fields">
+            <range-picker id="{{../inputId}}-vcr-{{id}}" name="vcr-{{id}}" data-vcr-effect="{{effect}}"
+              value="{{value}}" min="{{min}}" max="{{max}}" step="{{step}}"></range-picker>
+          </div>
+        </div>
+      {{/each}}
+    </div>
+  </details>
+</div>

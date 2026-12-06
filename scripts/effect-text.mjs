@@ -1,12 +1,12 @@
-import {t as sbsI18n} from "./i18n.mjs";
 import { MODULE_ID } from "./constants.mjs"
 import { wrapMethod } from "./effects.mjs"
+import { canSeeEffect, effectDisplayMode } from "./visibility.mjs"
 
 const TEXT_OPTIONS = {
-   get fontFamily() { return sbsI18n("swade-better-effects.UI.Signika_08d428107e"); },
+   fontFamily: "Signika",
    fontSize: 16,
    followToken: true,
-   duration: 1000,
+   duration: 1500,
    fadeIn: 150,
    gap: 1,
    rise: 0.3,
@@ -70,7 +70,7 @@ async function showEffectText(token, content) {
 export function installEffectText() {
    const triggeringTokens = new WeakMap()
    const prototype = CONFIG.ActiveEffect.documentClass.prototype
-   for (const event of [sbsI18n("swade-better-effects.UI.Create_4759498ac2"), sbsI18n("swade-better-effects.UI.Update_c1c1009d3f"), "Delete"]) {
+   for (const event of ["Create", "Update", "Delete"]) {
       Hooks.on(`pre${event}ActiveEffect`, (effect, ...args) => {
          const options = event === "Delete" ? args[0] : args[1]
          if (options.sbeEffectTextTokenUuid || !canvas.ready) return
@@ -100,7 +100,8 @@ export function installEffectText() {
       CONFIG.ActiveEffect.documentClass.prototype,
       "_displayScrollingStatus",
       function (_original, enabled) {
-         if (!canvas.ready || this.target?.documentName !== "Actor") return
+         if (!canvas.ready || this.target?.documentName !== "Actor" || !canSeeEffect(this)
+            || effectDisplayMode(this) !== "both") return
          const uuid = triggeringTokens.get(this)
          const tokens = this.target.getActiveTokens(true)
          const triggeringToken = uuid

@@ -11,7 +11,8 @@ export function rollTarget(context, token, actor = token?.actor) {
   const document = token?.document ?? token;
   const item = context.targetItemId && context.targetUuids?.includes(document?.uuid)
     ? actor?.items?.get(context.targetItemId) : undefined;
-  const flags = item ? documentFlags(item) : [...documentFlags(actor, document?.documentName === "Token" ? document : undefined), ...documentFlags(document)];
+  const flags = item ? documentFlags(item) : documentFlags(actor, document?.documentName === "Token" ? document : undefined);
+  if (!item && document !== actor) flags.push(...documentFlags(document));
   globalThis.Hooks?.callAll("swadeBetterEffectsTargetFlags", context, document, actor, item, flags);
   return {item, flags: normalizeFlags(flags)};
 }
@@ -61,11 +62,15 @@ async function savePendingFlags() {
 
 export function flagsInDocument(document) {
   const data = document.flags?.[MODULE_ID] ?? {};
-  return normalizeFlags([...documentFlags(document), ...(data.context?.roll ?? []), ...(data.conditions ?? []).flatMap(c => predicateFlags(c?.predicate)),
+  if (document.documentName === "ActiveEffect" && (data.hideFromPlayers || data.pendingOnset
+    || document.flags?.["swade-better-usables"]?.onset)) return [];
+  const conditions = Array.isArray(data.conditions) ? data.conditions : [];
+  const rules = Array.isArray(data.rules) ? data.rules : [];
+  return normalizeFlags([...documentFlags(document), ...normalizeFlags(data.context?.roll), ...conditions.flatMap(c => predicateFlags(c?.predicate)),
     ...(document.system?.changes ?? []).flatMap(change => [MODIFY_FLAG_KEY, SUPPRESS_KEY].includes(change.key) ? String(change.value ?? "").split(",").filter(flag => !flag.includes("*")).flatMap(normalizeFlags)
       : change.key === APPLICATION_KEY ? normalizeFlags(change.value?.flags)
       : change.key === RESTRICT_KEY ? (change.value?.rollFlags ?? []).filter(flag => !flag.includes("*")).flatMap(normalizeFlags) : []),
-    ...(data.rules ?? []).flatMap(r => predicateFlags(r.predicate))]);
+    ...rules.flatMap(rule => predicateFlags(rule?.predicate))]);
 }
 
 export function registerFlagHooks() {
@@ -109,8 +114,16 @@ export function registerFlagHooks() {
         foundry.utils.setProperty(changes, excludedKey, excludedFlags(document).filter(flag => !tags.includes(flag)));
       }
     });
-    for (const event of ["create", "update"]) Hooks.on(`${event}${type}`, document => {
+    const rememberDocument = document => {
       if (canRememberFlags()) return rememberFlags(flagsInDocument(document));
+    };
+    Hooks.on(`create${type}`, rememberDocument);
+    Hooks.on(`update${type}`, (document, changes) => {
+      // Result controls update the same chat message frequently without
+      // changing its tags or the roll flags saved by Better Effects.
+      if (type === "ChatMessage" && !Object.hasOwn(changes.flags ?? {}, MODULE_ID)
+        && !Object.keys(changes).some(key => key.startsWith(`flags.${MODULE_ID}.`))) return;
+      rememberDocument(document);
     });
   }
   Hooks.on("preUpdateActor", (actor, changes) => {

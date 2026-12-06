@@ -68,7 +68,8 @@ async function requestAtTurn(combat, combatant, timing, turn) {
   if (!actor.system.attributes) return;
   const turnKey = `${combat.id}:${combatant.id}:${turn.round}:${turn.turn}:${timing}`;
   for (const candidate of [...actor.allApplicableEffects()]) {
-    if (!candidate.modifiesActor || !candidate.getFlag(MODULE_ID, "lingering")?.enabled) continue;
+    const configured = candidate.getFlag(MODULE_ID, "lingering");
+    if (!configured?.enabled || (configured.timing === "start" ? "start" : "end") !== timing || !candidate.modifiesActor) continue;
     await enqueue(candidate.uuid, async () => {
       const effect = foundry.utils.fromUuidSync(candidate.uuid);
       if (!effect?.modifiesActor) return;
@@ -220,9 +221,9 @@ export function registerLingeringEffects() {
     }
   });
   Hooks.on("preCreateItem", item => {
-    if (!item.actor) return;
+    if (!item.actor || !item.effects.size) return;
     const turn = appliedTurn();
-    item.updateSource({effects: item.toObject().effects.map(effect => ({
+    item.updateSource({effects: item._source.effects.map(effect => ({
       ...effect, flags: {...effect.flags, [MODULE_ID]: {...effect.flags?.[MODULE_ID], [LINGERING_APPLIED_TURN]: turn}}
     }))});
   });
@@ -232,7 +233,7 @@ export function registerLingeringEffects() {
     }
   });
   const combat = CONFIG.Combat.documentClass.prototype;
-  for (const [method, timing] of [[sbsI18n("swade-better-effects.UI.onStartTurn_8f03cb50a2"), "start"], [sbsI18n("swade-better-effects.UI.onEndTurn_c409272c74"), "end"]]) {
+  for (const [method, timing] of [["_onStartTurn", "start"], ["_onEndTurn", "end"]]) {
     wrapMethod(combat, method, async function (original, combatant, turn) {
       await original(combatant, turn);
       void requestAtTurn(this, combatant, timing, turn)

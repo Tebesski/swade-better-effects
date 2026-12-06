@@ -11,6 +11,8 @@ import {cleanRollNote} from "./roll-notes.mjs";
 import {criticalFailure, withRollOutcome} from "./roll-outcomes.mjs";
 import {applyDamageFormula, sharedDamageRules, snapshotDamageFormulas} from "./damage-formulas.mjs";
 import {inlineDamageModifiers} from "./inline-damage-data.mjs";
+import {ATTACK_RANGE_FLAGS, attackRanges, rollFlagsAtTarget} from "./attack-range.mjs";
+import {firingAction} from "./attack-penalties.mjs";
 
 function actorToken(actor) {
   if (actor?.token) return actor.token;
@@ -30,6 +32,14 @@ export function makeContext(actor, item, flags = [], options = {}) {
     actorUuid: actor?.uuid ?? null, tokenUuid: token?.uuid ?? null, itemUuid: item?.uuid ?? null,
     targetUuids: [...(game.user.targets ?? [])].map(target => target.document.uuid),
     attackerRules, attackerNotes};
+  if (options.kind === "trait" && options.rangeAttack !== false && (firingAction(item, options) || options.recoil)) {
+    context.roll = normalizeFlags([...context.roll, "recoil"]);
+  }
+  const ranges = attackRanges(actor, item, {...options, token});
+  if (ranges) {
+    context.attackRanges = ranges;
+    context.roll = normalizeFlags([...context.roll.filter(flag => !ATTACK_RANGE_FLAGS.includes(flag)), ranges[0].flag]);
+  }
   Hooks.callAll("swadeBetterEffectsRollContext", context);
   return context;
 }
@@ -55,9 +65,10 @@ export function snapshotRollNotes(context, message) {
 const nativeDamage = new WeakMap();
 const inlineDamageTerms = new WeakMap();
 
-export function tagRoll(roll, flags, {actor, item, token, targetUuids, deferDamage = false} = {}) {
+export function tagRoll(roll, flags, {actor, item, token, targetUuids, deferDamage = false, inlineDamage = false} = {}) {
   const context = makeContext(actor, item, flags, {token});
   context.rollType = "damage";
+  if (inlineDamage) context.inlineDamage = true;
   if (targetUuids) context.targetUuids = targetUuids;
   if (deferDamage && roll.terms[0]) nativeDamage.set(roll.terms[0], context);
   const applied = !deferDamage && !roll._evaluated ? applyDamageFormula(roll, context, sharedDamageRules(context), roll.acing) : context;
@@ -91,6 +102,8 @@ export function isTraitMessage(message) {
 export function traitAdjustment(context, token, {includeDefender = true} = {}) {
   const actor = token?.actor;
   const {flags: target} = rollTarget(context, token);
+  const roll = rollFlagsAtTarget(context, token?.document?.uuid ?? token?.uuid);
+  if (roll !== context.roll) context = {...context, roll};
   const result = resolveTrait({context: {...context, target}, attackerRules: context.attackerRules ?? [],
     defenderRules: includeDefender ? collectRules(actor, undefined, target) : []});
   Hooks.callAll("swadeBetterEffectsTraitAdjustment", context, token, result);
@@ -98,6 +111,8 @@ export function traitAdjustment(context, token, {includeDefender = true} = {}) {
 }
 
 export function messageSources(message) {
+  const native = game.modules.get("swade-better-combat")?.api?.attackSource?.(message);
+  if (native) return {actor: native.actor, item: native};
   const tools = message.flags?.["swade-tools"];
   const tokenId = tools?.usevehicletoken ?? tools?.usetoken ?? message.speaker?.token;
   const scene = game.scenes?.get(message.speaker?.scene) ?? canvas.scene;
@@ -128,14 +143,19 @@ function fromTerms(terms) {
   }
 }
 
-export function messageContext(message) {
+export function storedRollContext(message) {
   const roll = damageRoll(message);
-  const saved = message.getFlag(MODULE_ID, "context") ?? roll?.options?.[MODULE_ID] ?? fromTerms(roll?.terms);
+  return message.getFlag(MODULE_ID, "context") ?? roll?.options?.[MODULE_ID] ?? fromTerms(roll?.terms);
+}
+
+export function messageContext(message) {
+  const saved = storedRollContext(message);
   if (saved) return outcomeContext(message, saved);
   const {actor, item} = messageSources(message);
   const tools = message.flags?.["swade-tools"];
   const skill = actor?.items.find(i => i.type === "skill" && i.name === tools?.skill);
-  return outcomeContext(message, makeContext(actor, item, [], {kind: isTraitMessage(message) ? "trait" : "damage", skill, attribute: tools?.attribute}));
+  return outcomeContext(message, makeContext(actor, item, [], {kind: isTraitMessage(message) ? "trait" : "damage", skill,
+    attribute: tools?.attribute, rangeAttack: false}));
 }
 
 function outcomeContext(message, context) {
@@ -156,7 +176,22 @@ export function registerRollHooks() {
     if (allowed !== false) await Promise.all(messages.map(snapshotDamageFormulas));
     return allowed;
   });
-  Hooks.on("updateChatMessage", message => { if (isTraitMessage(message)) rememberFlags(messageContext(message).roll); });
+  Hooks.on("updateChatMessage", (message, changes) => {
+    if (!Object.hasOwn(changes, "rolls") && !Object.hasOwn(changes, "flags.swade-tools.gmmod")
+      && !Object.hasOwn(changes.flags?.["swade-tools"] ?? {}, "gmmod")) return;
+    if (isTraitMessage(message)) rememberFlags(messageContext(message).roll);
+  });
+  wrapMethod(CONFIG.Dice.DamageRoll.prototype, "toMessage", function (original, ...args) {
+    // The native dialog still evaluates the roll and applies AP and Heavy Weapon.
+    // Inline damage saves that result on the attack card instead of posting it.
+    if (this.options[MODULE_ID]?.inlineDamage) return;
+    return original(...args);
+  });
+  Hooks.on("renderApplicationV2", (app, html) => {
+    if (!(app instanceof game.swade.RollDialog) || !app.ctx.roll.options[MODULE_ID]?.inlineDamage) return;
+    const mode = html.querySelector("#messageMode")?.closest(".form-group");
+    if (mode) mode.hidden = true;
+  });
   wrapMethod(CONFIG.Dice.DamageRoll, "fromTerms", function (original, terms, ...args) {
     const context = nativeDamage.get(terms[0]);
     const baseLength = inlineDamageTerms.get(terms[0]);
@@ -198,12 +233,10 @@ export function registerRollHooks() {
       }
       modifiers.splice(0, modifiers.length, ...inlineDamageModifiers(modifiers));
     }
-    tagRoll(roll, options?.effectFlags ?? [], {actor, item, deferDamage: true, targetUuids: targetUuid ? [targetUuid] : undefined});
-    if (targetUuid) {
-      const context = roll.options[MODULE_ID]; context.inlineDamage = true;
-      nativeDamage.set(roll.terms[0], context);
+    tagRoll(roll, options?.effectFlags ?? [], {actor, item, deferDamage: true, inlineDamage: !!targetUuid,
+      targetUuids: targetUuid ? [targetUuid] : undefined});
+    if (targetUuid && roll.terms[0]) {
       inlineDamageTerms.set(roll.terms[0], roll.terms.length);
-      setRollContext(roll, context);
     }
   });
   const trait = (actor, skillOrAttribute, roll, modifiers, options, isAttribute) => {
@@ -213,7 +246,10 @@ export function registerRollHooks() {
     const tokenUuid = options.sbeOpposition?.defenderUuid ?? options.sbeResponse?.defenderUuid ?? options.sbeRequest?.tokenUuid ?? options.sbeLingeringSource?.tokenUuid;
     const defender = tokenUuid ? foundry.utils.fromUuidSync(tokenUuid) : null;
     const context = withOpposition(makeContext(actor, options.item, flags, {kind: "trait", token: defender, skill: isAttribute ? null : skillOrAttribute,
-      attribute: isAttribute ? skillOrAttribute : skillOrAttribute.system.attribute}), options.sbeOpposition);
+      attribute: isAttribute ? skillOrAttribute : skillOrAttribute.system.attribute, action: options.sbsTargetingAction,
+      flavour: options.flavour, recoil: options.betterCombatRecoil !== undefined,
+      rangeAttack: !options.sbeRequest && !options.sbeOpposition && !options.sbeResponse && !options.sbsResistance
+        && !options.betterCombatPoweredResistance && !options.sbeLingeringSource}), options.sbeOpposition);
     if (options.sbeRequest) { context.request = structuredClone(options.sbeRequest); roll.targetNumber = options.sbeRequest.targetNumber; }
     if (options.sbeResponse) { context.response = structuredClone(options.sbeResponse); roll.targetNumber = options.sbeResponse.targetNumber; }
     const lingeringOpposition = options.sbeRequest?.opposition;

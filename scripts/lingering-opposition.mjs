@@ -13,7 +13,9 @@ export function sourceBinding(actor, token) {
 export function inferLingeringSource(effect) {
   const saved = effect.getFlag(MODULE_ID, "lingeringSource");
   if (saved?.actorUuid) return saved;
-  const origin = effect.origin ? foundry.utils.fromUuidSync(effect.origin) : null;
+  // An injury can point to an embedded compendium TableResult. That UUID is
+  // valid provenance, but it cannot supply a live source actor synchronously.
+  const origin = effect.origin ? foundry.utils.fromUuidSync(effect.origin, {strict: false}) : null;
   const actor = origin?.documentName === "Actor" ? origin : origin?.actor;
   if (actor) return sourceBinding(actor);
   if (effect.parent?.documentName === "Item" && effect.actor) return sourceBinding(effect.actor);

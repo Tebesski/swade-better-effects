@@ -1,5 +1,6 @@
 import {t as sbsI18n} from "./i18n.mjs";
-import {ADD_ITEM_KEY, APPLICATION_KEY, DEFENSES, EFFECT_TYPE, ICON, MAP_KEY, MODULE_ID, OPERATIONS, RESTRICT_KEY, SUPPRESS_KEY, TEMPLATE} from "./constants.mjs";
+import {canSeeEffect, effectDisplayMode, hiddenFromPlayers, hidePrivateEffectRows, setEffectVisibility} from "./visibility.mjs";
+import {ADD_ITEM_KEY, APPLICATION_KEY, DEFENSES, EFFECT_TYPE, ICON, LIGHT_KEY, MAP_KEY, MODULE_ID, OPERATIONS, RESTRICT_KEY, SENSE_KEY, SUPPRESS_KEY, TEMPLATE} from "./constants.mjs";
 import {changeSignature, conditionFor, customChangeName, emptyPredicate, hasCondition, isOwnerCondition, normalizeFlag, normalizeFlags, normalizePattern, selectorForKey, validatePredicate} from "./rules.mjs";
 import {mountPredicate} from "./predicate-ui.mjs";
 import {changeGroups} from "./change-presets.mjs";
@@ -16,10 +17,43 @@ import {configureRestriction} from "./restriction-config.mjs";
 import {validateRestriction} from "./restriction-data.mjs";
 import {configureApplication, validateApplication} from "./application-config.mjs";
 import {APPLICATION_BEHAVIOURS, APPLICATION_CONDITIONS} from "./application-data.mjs";
+import {configureLight, lightConfiguration} from "./light.mjs";
+import {configureSense, senseConfiguration} from "./sense.mjs";
+import {ONSET_UNITS, onsetUnits, onsetValue, pendingOnset} from "./onset-data.mjs";
 
 let Wizard;
 const openEditors = new Map();
 const valueText = value => value !== null && typeof value === "object" ? JSON.stringify(value) : String(value ?? "");
+
+function visibilityControls(prefix, mode, hidden, labelKey) {
+  const controls = document.createElement("span");
+  const select = document.createElement("select");
+  select.name = `${prefix}.visibility`;
+  select.setAttribute("aria-label", labelKey);
+  for (const [value, key] of [["hidden", "HideCompletely"], ["panel", "HideOnToken"], ["both", "ShowEverywhere"]]) {
+    select.add(new Option(sbsI18n(`swade-better-effects.UI.${key}`), value));
+  }
+  select.value = mode;
+  controls.append(select);
+  if (game.user.isGM) {
+    const label = document.createElement("label");
+    const checkbox = document.createElement("input");
+    Object.assign(checkbox, {type: "checkbox", name: `${prefix}.hideFromPlayers`, checked: hidden});
+    label.append(checkbox, game.i18n.localize("SBE.HideFromPlayers"));
+    controls.append(label);
+  }
+  return controls;
+}
+
+function timeUnitsSelect(name, label, current) {
+  const select = document.createElement("select");
+  select.name = name;
+  select.setAttribute("aria-label", label);
+  for (const [unit, key] of Object.entries(ONSET_UNITS)) {
+    select.add(new Option(sbsI18n(`swade-better-effects.UI.${key}`), unit, false, unit === current));
+  }
+  return select;
+}
 
 export function initializeWizard() {
   const Base = game.swade.apps.ActiveEffectWizard;
@@ -54,6 +88,18 @@ export function initializeWizard() {
       form: {handler: async function () { await this.save(); }, closeOnSubmit: false},
       actions: {
         addChange: async function (_event, target) { await this.addPreset(target); },
+        editLight: async function (_event, target) {
+          this.capture();
+          const row = this.rows[Number(target.closest("[data-index]").dataset.index)];
+          const value = await configureLight(row.value);
+          if (value && this.rows.includes(row) && this.rendered) { row.value = value; this.render(); }
+        },
+        editSense: async function (_event, target) {
+          this.capture();
+          const row = this.rows[Number(target.closest("[data-index]").dataset.index)];
+          const value = await configureSense(row.value);
+          if (value && this.rows.includes(row) && this.rendered) { this.capture(); row.value = value; this.render(); }
+        },
         editRestriction: async function (_event, target) {
           this.capture();
           const row = this.rows[Number(target.closest("[data-index]").dataset.index)];
@@ -155,15 +201,21 @@ export function initializeWizard() {
       }
       this.draft.name = value("name") ?? this.draft.name;
       const visibility = value("sbe.visibility");
-      if (visibility !== undefined) {
-        this.draft.showIcon = visibility === "both" ? CONST.ACTIVE_EFFECT_SHOW_ICON.ALWAYS : CONST.ACTIVE_EFFECT_SHOW_ICON.NEVER;
-        this.draft.flags ??= {};
-        this.draft.flags["swade-hud"] = {...this.draft.flags["swade-hud"], showInEffectPanels: visibility === "panel"};
-      }
+      const hideFromPlayers = this.element.querySelector('[name="sbe.hideFromPlayers"]');
+      if (visibility !== undefined) setEffectVisibility(this.draft, visibility, hideFromPlayers?.checked);
       const duration = value("duration.value");
       if (duration !== undefined) this.draft.duration = {...this.draft.duration, value: duration === "" ? null : Number(duration), units: value("duration.units") ?? this.draft.duration.units};
       const expiry = value("duration.expiry");
       if (expiry !== undefined) this.draft.duration.expiry = expiry || null;
+      const onset = value("sbe.onset.value");
+      if (onset !== undefined) {
+        this.draft.flags ??= {};
+        const flags = this.draft.flags[MODULE_ID] ??= {};
+        flags.onset = {...flags.onset, value: onsetValue(onset), units: onsetUnits(value("sbe.onset.units")),
+          visibility: value("sbe.onset.visibility")};
+        const privateOnset = this.element.querySelector('[name="sbe.onset.hideFromPlayers"]');
+        if (privateOnset) flags.onset.hideFromPlayers = privateOnset.checked;
+      }
       const conditional = this.element.querySelector('[name="system.conditionalEffect"]');
       if (conditional) this.draft.system.conditionalEffect = conditional.checked;
       this.element.querySelectorAll(".sbe-change[data-index]").forEach(row => {
@@ -172,7 +224,7 @@ export function initializeWizard() {
         const type = row.querySelector("select.type").value;
         draft.conditionsOpen = row.querySelector(".sbe-condition-details")?.open ?? false;
         const rawValue = row.querySelector('[data-field="value"]').value;
-        if ([APPLICATION_KEY, RESTRICT_KEY].includes(draft.key)) return;
+        if ([APPLICATION_KEY, LIGHT_KEY, RESTRICT_KEY, SENSE_KEY].includes(draft.key)) return;
         if (draft.key === ADD_ITEM_KEY) {
           draft.grant.uuid = rawValue;
           const equip = row.querySelector(".sbe-grant-equip");
@@ -220,11 +272,27 @@ export function initializeWizard() {
         durationInput.name = "duration.value"; durationInput.value = this.draft.duration.value ?? ""; durationInput.min = "0"; durationInput.step = "1";
         basics.querySelector(".turns label").textContent = sbsI18n("swade-better-effects.UI.Duration_4fc52a3c4c");
         basics.querySelector('[name="duration.units"]')?.remove();
-        const units = document.createElement("select"); units.name = "duration.units"; units.setAttribute("aria-label", sbsI18n("swade-better-effects.UI.Durationunit_7ba318feac"));
-        const durationUnits = {rounds: sbsI18n("swade-better-effects.UI.Rounds_e9af9cdec8"), minutes: sbsI18n("swade-better-effects.UI.Minutes_4f846a84e7"), hours: sbsI18n("swade-better-effects.UI.Hours_21e8492938")};
-        const currentUnit = this.draft.duration.units ?? "rounds";
-        for (const [unit, text] of Object.entries(durationUnits)) units.append(new Option(text, unit, false, unit === currentUnit));
-        durationInput.after(units);
+        durationInput.after(timeUnitsSelect("duration.units", sbsI18n("swade-better-effects.UI.Durationunit_7ba318feac"),
+          this.draft.duration.units ?? "rounds"));
+        if (!pendingOnset(this.draft)) {
+          const data = this.draft.flags?.[MODULE_ID]?.onset;
+          const row = document.createElement("div");
+          row.className = "form-group sbe-onset";
+          const title = document.createElement("label");
+          title.textContent = game.i18n.localize("SBE.Onset");
+          const time = document.createElement("span");
+          time.className = "form-fields";
+          const amount = document.createElement("input");
+          Object.assign(amount, {id: `${this.id}-onset`, name: "sbe.onset.value", type: "number",
+            min: "1", step: "1", value: data?.value ?? "", placeholder: "—"});
+          title.htmlFor = amount.id;
+          const visibility = visibilityControls("sbe.onset", data?.visibility ?? "both",
+            data?.hideFromPlayers === true, game.i18n.localize("SBE.OnsetVisibility"));
+          visibility.className = "sbe-onset-visibility";
+          time.append(amount, timeUnitsSelect("sbe.onset.units", game.i18n.localize("SBE.OnsetUnits"), onsetUnits(data?.units)), visibility);
+          row.append(title, time);
+          basics.querySelector(".turns").after(row);
+        }
       }
       basics.querySelector(".sbe-lingering-button")?.remove();
       const lingering = document.createElement("button");
@@ -258,7 +326,7 @@ export function initializeWizard() {
       });
       this.element.querySelectorAll('input[type="checkbox"], select[name="duration.expiry"]').forEach((input, index) => {
         input.id = `${this.id}-option-${index}`;
-        const label = input.closest(".form-group")?.querySelector("label");
+        const label = input.closest("label") ?? input.closest(".form-group")?.querySelector("label");
         if (label) label.htmlFor = input.id;
       });
       for (const button of this.element.querySelectorAll('.button-list button:nth-child(3)')) {
@@ -274,14 +342,10 @@ export function initializeWizard() {
       if (!preview.querySelector(".sbe-preview-header")) {
         const heading = preview.querySelector(":scope > h2");
         const header = document.createElement("div"); header.className = "sbe-preview-header";
-        const visibility = document.createElement("select"); visibility.name = "sbe.visibility";
-        visibility.setAttribute("aria-label", sbsI18n("swade-better-effects.UI.EffectVisibility"));
-        for (const [value, key] of [["hidden", "HideCompletely"], ["panel", "HideOnToken"], ["both", "ShowEverywhere"]]) {
-          visibility.add(new Option(sbsI18n(`swade-better-effects.UI.${key}`), value));
-        }
-        visibility.value = this.draft.showIcon === CONST.ACTIVE_EFFECT_SHOW_ICON.NEVER
-          ? (this.draft.flags?.["swade-hud"]?.showInEffectPanels === true ? "panel" : "hidden") : "both";
-        heading.before(header); header.append(heading, visibility);
+        const controls = visibilityControls("sbe", effectDisplayMode(this.draft), hiddenFromPlayers(this.draft),
+          sbsI18n("swade-better-effects.UI.EffectVisibility"));
+        controls.className = "sbe-preview-visibility";
+        heading.before(header); header.append(heading, controls);
       }
       preview.querySelectorAll(".changes-list > li[data-index]").forEach(row => {
         if (row.classList.contains("sbe-change")) return;
@@ -297,12 +361,22 @@ export function initializeWizard() {
         value.dataset.field = "value";
         value.setAttribute("aria-label", sbsI18n("swade-better-effects.UI.Changevalue_c34cd224d9"));
         const defense = Object.hasOwn(DEFENSES, draft.key) ? DEFENSES[draft.key] : null;
-        if (defense || [ADD_ITEM_KEY, APPLICATION_KEY, RESTRICT_KEY].includes(draft.key)) {
+        if (defense || [ADD_ITEM_KEY, APPLICATION_KEY, LIGHT_KEY, RESTRICT_KEY, SENSE_KEY].includes(draft.key)) {
           const type = row.querySelector("select.type");
-          type.replaceChildren(new Option(defense ? {add: "+ Damage", subtract: "− Damage", override: sbsI18n("swade-better-effects.UI.Nodamage_061999eff3")}[defense.type] : sbsI18n("swade-better-effects.UI.Grant_78b7d0379d"), defense?.type ?? "add"));
+          if (![LIGHT_KEY, SENSE_KEY].includes(draft.key)) {
+            type.replaceChildren(new Option(defense ? {add: "+ Damage", subtract: "− Damage", override: sbsI18n("swade-better-effects.UI.Nodamage_061999eff3")}[defense.type] : sbsI18n("swade-better-effects.UI.Grant_78b7d0379d"), defense?.type ?? "add"));
+          }
           type.hidden = true;
           row.classList.add("sbe-special-change");
           if (draft.key === ADD_ITEM_KEY) this.mountItemReference(value, draft.grant);
+          else if ([LIGHT_KEY, SENSE_KEY].includes(draft.key)) {
+            value.type = "hidden"; value.classList.remove("value");
+            const edit = document.createElement("button"); edit.type = "button"; edit.className = "value";
+            const sense = draft.key === SENSE_KEY;
+            edit.dataset.action = sense ? "editSense" : "editLight";
+            edit.textContent = sbsI18n(sense ? "swade-better-effects.Sense.Configure" : "swade-better-effects.Light.Configure");
+            value.after(edit);
+          }
           else if (draft.key === RESTRICT_KEY) {
             value.type = "hidden"; value.classList.remove("value");
             const edit = document.createElement("button"); edit.type = "button"; edit.className = "value";
@@ -399,7 +473,7 @@ export function initializeWizard() {
           link.before(generate);
           return;
         }
-        if ([ADD_ITEM_KEY, APPLICATION_KEY, SUPPRESS_KEY].includes(draft.key)) return;
+        if ([ADD_ITEM_KEY, APPLICATION_KEY, LIGHT_KEY, SENSE_KEY, SUPPRESS_KEY].includes(draft.key)) return;
         const details = document.createElement("details"); details.className = "sbe-condition-details"; details.open = draft.conditionsOpen ?? false;
         const summary = document.createElement("summary"); summary.textContent = sbsI18n("swade-better-effects.UI.Conditions_97d4be8960");
         const container = document.createElement("div"); container.className = "sbe-condition";
@@ -423,27 +497,34 @@ export function initializeWizard() {
       empty.textContent = sbsI18n("swade-better-effects.UI.Nomatchingchanges_63ad50fc4b");
       presets.prepend(search);
       presets.append(empty);
-      const categories = [...presets.querySelectorAll("details[data-category]")];
+      const groups = new Map(this.changeGroups.all.map(group => [group.options[0]?.key, group.options]));
+      const traitOptions = sbsI18n("swade-better-effects.UI.diesideswilddiemodifier_26529253c5");
+      const attributes = [...Object.values(context.attributes).map(key => game.i18n.localize(key)), traitOptions];
+      const categories = Array.from(presets.querySelectorAll("details[data-category]"), category => {
+        const kind = category.dataset.category;
+        const heading = category.querySelector("summary").textContent;
+        const extras = kind === "attribute" ? attributes : kind === "skill" ? [traitOptions] : [];
+        const entries = Array.from(category.querySelectorAll('[data-action="addChange"]'), button => ({
+          row: button.closest("li") ?? button,
+          value: [heading, button.textContent, button.dataset.key, ...(groups.get(button.dataset.key)?.map(option => option.label) ?? []), ...extras]
+            .join(" ").toLocaleLowerCase()
+        }));
+        return {category, kind, entries};
+      });
       const filter = () => {
         this.changeQuery = search.value;
         const terms = search.value.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
         let found = false;
-        for (const category of categories) {
-          const heading = category.querySelector("summary").textContent;
+        for (const {category, kind, entries} of categories) {
           let visible = false;
-          for (const button of category.querySelectorAll('[data-action="addChange"]')) {
-            const group = this.changeGroups.all.find(group => group.options[0].key === button.dataset.key);
-            const extras = category.dataset.category === "attribute"
-              ? [...Object.values(context.attributes).map(key => game.i18n.localize(key)), sbsI18n("swade-better-effects.UI.diesideswilddiemodifier_26529253c5")]
-              : category.dataset.category === "skill" ? [sbsI18n("swade-better-effects.UI.diesideswilddiemodifier_26529253c5")] : [];
-            const value = [heading, button.textContent, button.dataset.key, ...(group?.options.map(option => option.label) ?? []), ...extras]
-              .join(" ").toLocaleLowerCase();
+          for (const {row, value} of entries) {
             const matches = terms.every(term => value.includes(term));
-            (button.closest("li") ?? button).hidden = !matches;
+            if (row.hidden === matches) row.hidden = !matches;
             visible ||= matches;
           }
-          category.hidden = !visible;
-          category.open = terms.length ? visible : !!this.presetStates[category.dataset.category];
+          if (category.hidden === visible) category.hidden = !visible;
+          const open = terms.length ? visible : !!this.presetStates[kind];
+          if (category.open !== open) category.open = open;
           found ||= visible;
         }
         empty.hidden = found;
@@ -522,9 +603,13 @@ export function initializeWizard() {
         key = `@Skill{${selected.trim()}}[system.${key}]`; label = `${selected} ${label}`;
       } else if (category === "attribute") { key = `system.attributes.${selected}.${key}`; label = `${selected} ${label}`; }
       const defense = Object.hasOwn(DEFENSES, key) ? DEFENSES[key] : null;
-      const value = key === RESTRICT_KEY ? await configureRestriction() : key === APPLICATION_KEY ? await this.configureApplication() : defense?.selector === "immunity" ? "0" : "";
+      const value = key === RESTRICT_KEY ? await configureRestriction() : key === APPLICATION_KEY ? await this.configureApplication()
+        : key === LIGHT_KEY ? lightConfiguration() : key === SENSE_KEY ? await configureSense()
+          : defense?.selector === "immunity" ? "0" : "";
       if (value == null) return;
-      this.rows.push({key, label, type: defense?.type ?? "add", value, phase: "initial", priority: null,
+      if (key === SENSE_KEY && !this.rendered) return;
+      if (key === SENSE_KEY) this.capture();
+      this.rows.push({key, label, type: [LIGHT_KEY, SENSE_KEY].includes(key) ? "override" : defense?.type ?? "add", value, phase: "initial", priority: null,
         predicate: emptyPredicate(), ...(key === ADD_ITEM_KEY ? {grant: {uuid: ""}} : {})});
       this.render();
     }
@@ -550,6 +635,11 @@ export function initializeWizard() {
       if (this.draft.duration.value !== null && (!Number.isInteger(this.draft.duration.value) || this.draft.duration.value < 0)) throw new Error(sbsI18n("swade-better-effects.UI.Durationmustbeanonnegative_bb5bacdedc"));
       for (const row of this.rows) {
         if (!row.key?.trim()) throw new Error(sbsI18n("swade-better-effects.UI.Eachchangeneedsadatapath_859a59eb4c"));
+        if ([LIGHT_KEY, SENSE_KEY].includes(row.key)) {
+          row.value = row.key === SENSE_KEY ? senseConfiguration(row.value) : lightConfiguration(row.value);
+          row.type = "override"; row.predicate = emptyPredicate();
+          continue;
+        }
         if (row.key === RESTRICT_KEY) {
           row.value = validateRestriction(row.value); row.type = "add";
           if (!validatePredicate(row.predicate)) throw new Error(sbsI18n("swade-better-effects.UI.Completeeveryconditionchooseaflag_fe613f0ed1"));
@@ -630,6 +720,9 @@ export function initializeWizard() {
 }
 
 export function openAegis(document, effect, {itemEffect = false} = {}) {
+  if (effect && !canSeeEffect(effect)) return;
+  const attachmentEditor = effect && game.modules.get("swade-better-combat")?.api?.editAttachmentEffect?.(effect);
+  if (attachmentEditor) return attachmentEditor;
   if (!document?.isOwner || effect && !effect.isOwner) return ui.notifications.warn(sbsI18n("swade-better-effects.UI.Youneedownershiptoeditthis_3af4f5bc37"));
   const key = effect?.uuid ?? document.uuid;
   const existing = openEditors.get(key);
@@ -658,6 +751,8 @@ export async function editEffectSource(source, name) {
 }
 
 export async function chooseEditor(effect) {
+  const attachmentEditor = effect && game.modules.get("swade-better-combat")?.api?.editAttachmentEffect?.(effect);
+  if (attachmentEditor) return attachmentEditor;
   if (isItemEffect(effect) && effect.isOwner) return openAegis(effect.parent, effect);
   if (!effect?.isOwner) return effect?.sheet.render({force: true});
   return foundry.applications.api.DialogV2.wait({classes: ["sbe-app"], window: {title: sbsI18n("swade-better-effects.UI.EditEffect_e6ea2d28d0", {p0: (effect.name)}), icon: "fa-solid fa-person-rays"}, buttons: [
@@ -679,7 +774,7 @@ export class EffectItemSheet extends foundry.applications.api.HandlebarsApplicat
     }};
   static PARTS = {form: {template: `${TEMPLATE}/effect-item.hbs`}};
   async _prepareContext(options) {
-    const effects = this.document.effects.contents;
+    const effects = this.document.effects.filter(canSeeEffect);
     const descriptions = await Promise.all(effects.map(async effect => ({
       id: effect.id,
       name: effect.name,
@@ -710,7 +805,7 @@ export class EffectItemSheet extends foundry.applications.api.HandlebarsApplicat
   }
   async editEffect(editor) {
     if (editor === "aegis" && !this.document.isOwner) return;
-    const effects = this.document.effects.contents;
+    const effects = this.document.effects.filter(canSeeEffect);
     await this.close();
     let effect = effects[0];
     // Imported templates may contain several effects. Keep them all accessible
@@ -766,6 +861,7 @@ export function injectEditorButtons(app, html) {
           }).then(markup => {
             if (!details.isConnected) return;
             details.insertAdjacentHTML("beforeend", markup);
+            hidePrivateEffectRows(doc, details);
             injectEditorButtons(app, html);
           }).catch(error => console.error(`${MODULE_ID} | Skill effects`, error));
         }

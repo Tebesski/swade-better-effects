@@ -1,4 +1,7 @@
 <div class="standard-form sbe-application-rule">
+  {{#if combat}}
+  <label class="form-group"><span>Name</span><input type="text" name="name" value="{{rule.name}}" required></label>
+  {{/if}}
   <div class="form-group"><label for="sbe-application-behaviour">{{localize "swade-better-effects.UI.Behaviour_12b98040fa"}}</label><div class="form-fields">
     <select id="sbe-application-behaviour" name="behaviour">{{selectOptions behaviours selected=rule.behaviour}}</select>
   </div></div>
@@ -21,6 +24,13 @@
       <input id="sbe-application-tn" name="tn" type="number" value="{{rule.tn}}">
     </div></div>
   </div>
+  <div data-behaviour="modifier">
+    <label class="form-group"><span>Power</span><input type="text" name="modifierUuid" value="{{rule.modifierUuid}}" placeholder="Drop a power or enter its UUID"></label>
+    <label class="form-group"><span>Modifier option</span><select name="modifierKey"></select></label>
+  </div>
+  <div data-behaviour="template">
+    <label class="form-group"><span>Template item</span><input type="text" name="templateUuid" value="{{rule.templateUuid}}" placeholder="Drop a template item or enter its UUID"></label>
+  </div>
   <div data-behaviour="effect">{{> "modules/swade-better-effects/templates/effect-reference.hbs"}}</div>
   <div data-behaviour="macro" class="form-group stacked">
     <label for="sbe-application-macro">{{localize "swade-better-effects.UI.Macro_cdf16ec115"}}</label>
@@ -30,7 +40,12 @@
   <div class="form-group"><label for="sbe-application-flags">{{localize "swade-better-effects.UI.Additionalflags_7f6ff7e137"}}</label><div class="form-fields">
     <input id="sbe-application-flags" name="flags" type="text" value="{{flags}}">
   </div><p class="hint">{{localize "swade-better-effects.UI.Therulealsoinheritstheeffect_2b83cf3402"}}</p></div>
+  {{#if combat}}
+    <label class="form-group"><span>Enabled</span><input type="checkbox" name="enabled" {{#unless (eq rule.enabled false)}}checked{{/unless}}></label>
+    <label class="form-group"><span>Only while charged</span><input type="checkbox" name="chargedOnly" {{checked rule.chargedOnly}}></label>
+  {{else}}
   <div class="form-group"><label for="sbe-application-remove">{{localize "swade-better-effects.UI.RemoveonUse_3486d826a6"}}</label><div class="form-fields">
     <input id="sbe-application-remove" name="removeOnUse" type="checkbox" {{checked rule.removeOnUse}}>
   </div><p class="hint">{{localize "swade-better-effects.UI.Askthesourcesownerwhether_b0aec8041e"}}</p></div>
+  {{/if}}
 </div>

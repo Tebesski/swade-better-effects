@@ -1,6 +1,7 @@
 import {t as sbsI18n, a as sbsI18nAttribute} from "./i18n.mjs";
 import {isBasicSwadePack} from "../../swade-better-setting/scripts/compendium-sources.mjs";
 import {EFFECT_TYPE, MODULE_ID} from "./constants.mjs";
+import {canSeeEffect} from "./visibility.mjs";
 
 const FILTER = "effectPickerSources";
 const esc = value => foundry.utils.escapeHTML(String(value ?? ""));
@@ -13,10 +14,11 @@ export function registerEffectPicker() {
 export async function effectCatalog() {
   const entries = [];
   const add = (source, group, value, name, img) => entries.push({source, group, value, name, img});
-  const addItem = (item, group, source = sbsI18n("swade-better-effects.UI.world_486ea46224"), uuid = item.uuid) => {
+  const addItem = (item, group, source = "world", uuid = item.uuid) => {
     if (item.flags?.[MODULE_ID]?.scratch || item.flags?.["swade-better-templates"]?.scratch) return;
     if (item.type === EFFECT_TYPE) add(source, group, uuid, item.name, item.img);
     else if (item.effects?.[Symbol.iterator]) for (const effect of item.effects) {
+      if (!canSeeEffect(effect)) continue;
       add(source, group, effect.uuid ?? `${uuid}.ActiveEffect.${effect._id}`, `${item.name} · ${effect.name}`, effect.img ?? item.img);
     }
   };
@@ -27,7 +29,7 @@ export async function effectCatalog() {
   const isTracker = game.modules.get("swade-better-powers")?.api?.isDurationTracker;
   for (const actor of game.actors.filter(actor => actor.visible)) {
     for (const effect of actor.effects) {
-      if (!isTracker?.(effect) && !effect.flags?.["swade-better-templates"]?.regionUuid) {
+      if (canSeeEffect(effect) && !isTracker?.(effect) && !effect.flags?.["swade-better-templates"]?.regionUuid) {
         add("world", sbsI18n("swade-better-effects.UI.Actoreffects_aa2a502fcf", {p0: (actor.name)}), effect.uuid, effect.name, effect.img);
       }
     }

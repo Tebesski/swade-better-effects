@@ -1,22 +1,38 @@
 import {MODULE_ID} from "./constants.mjs";
 
+function preservesDuration(effect) {
+  const power = effect.flags?.["swade-better-powers"];
+  return Boolean(power?.timedPower || power?.powerTimer || power?.preserveDurationUnits);
+}
+
+function hasEmbeddedDuration(data, matches) {
+  return data?.effects?.some(effect => !preservesDuration(effect) && matches(effect.duration?.units))
+    || data?.items?.some(item => hasEmbeddedDuration(item, matches));
+}
+
+const needsRounds = units => !units || units === "seconds";
+const usesSeconds = units => units === "seconds";
+
 function normalizeEmbedded(data) {
   for (const effect of data.effects ?? []) {
+    if (preservesDuration(effect)) continue;
     effect.duration ??= {};
-    if (!effect.duration.units || effect.duration.units === "seconds") effect.duration.units = "rounds";
+    if (needsRounds(effect.duration.units)) effect.duration.units = "rounds";
   }
   for (const item of data.items ?? []) normalizeEmbedded(item);
 }
 
 export function registerEffectDurations() {
   Hooks.on("preCreateActiveEffect", effect => {
-    if (!effect.duration?.units || effect.duration.units === "seconds") effect.updateSource({"duration.units": "rounds"});
+    if (!preservesDuration(effect) && needsRounds(effect.duration?.units)) effect.updateSource({"duration.units": "rounds"});
   });
-  Hooks.on("preUpdateActiveEffect", (_effect, changes) => {
+  Hooks.on("preUpdateActiveEffect", (effect, changes) => {
+    if (preservesDuration(effect)) return;
     if (changes["duration.units"] === "seconds") changes["duration.units"] = "rounds";
     if (changes.duration?.units === "seconds") changes.duration.units = "rounds";
   });
   for (const type of ["Actor", "Item"]) Hooks.on(`preCreate${type}`, document => {
+    if (!hasEmbeddedDuration(document._source, needsRounds)) return;
     const data = document.toObject();
     normalizeEmbedded(data);
     document.updateSource({effects: data.effects, ...(data.items ? {items: data.items} : {})});
@@ -25,19 +41,27 @@ export function registerEffectDurations() {
     if (!game.user.isActiveGM) return;
     const visited = new Set();
     const migrate = async document => {
-      if (!document || visited.has(document.uuid)) return;
+      if (!document || visited.has(document.uuid) || !hasEmbeddedDuration(document._source, usesSeconds)) return;
       visited.add(document.uuid);
-      const effects = [...(document.effects ?? [])].filter(effect => effect._source.duration?.units === "seconds");
+      const effects = [...(document.effects ?? [])].filter(effect => !preservesDuration(effect) && usesSeconds(effect._source.duration?.units));
       if (effects.length) await document.updateEmbeddedDocuments("ActiveEffect",
         effects.map(effect => ({_id: effect.id, "duration.units": "rounds"})));
       for (const item of document.items ?? []) await migrate(item);
     };
     try {
       for (const document of [...game.actors, ...game.items]) await migrate(document);
-      for (const scene of game.scenes) for (const token of scene.tokens) if (!token.actorLink) await migrate(token.actor);
+      // World actors were already migrated. Only a delta that explicitly
+      // stores seconds can still introduce them on an unlinked token.
+      for (const scene of game.scenes) for (const token of scene.tokens) {
+        if (!token.actorLink && hasEmbeddedDuration(token._source.delta, usesSeconds)) await migrate(token.actor);
+      }
       for (const pack of game.packs) {
         if (pack.locked || !["Actor", "Item"].includes(pack.documentName)) continue;
-        for (const document of await pack.getDocuments()) await migrate(document);
+        try {
+          for (const document of await pack.getDocuments()) await migrate(document);
+        } catch (error) {
+          console.error(`${MODULE_ID} | Effect duration conversion: ${pack.collection}`, error);
+        }
       }
     } catch (error) { console.error(`${MODULE_ID} | Effect duration conversion`, error); }
   });
