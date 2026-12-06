@@ -32,6 +32,7 @@ import {registerTileLights} from "./light.mjs";
 import {activeVisorTint, registerSenseVision} from "./sense-vision.mjs";
 import {installEffectVisibility} from "./visibility.mjs";
 import {registerOnsets} from "./onset.mjs";
+import {renderChatFlags} from "./chat-flags.mjs";
 
 class EffectTemplateData extends foundry.abstract.TypeDataModel {
   static defineSchema() { return {description: new foundry.data.fields.HTMLField()}; }
@@ -94,7 +95,7 @@ Hooks.once("setup", async () => {
     openFlagLibrary: () => new FlagLibrary().render({force: true}), openOpposedRoll, managesAttackRows, openRollRequest, openBoundRollRequest, openRollRequestLibrary, rollRequestedTrait,
     buildRollRequest, configureRollRequest, generateRollRequest, postApplicationRequest, makeRollContext: makeContext, powerRollModifier, setPowerPreparation, effectCatalog, pickEffect,
     saveTemplateDamage, inlineDamageMessage, rollInlineDamage, openCombatAbilities, snapshotItemApplications, runDefensiveApplications, activeVisorTint,
-    filterSuppressedModifiers, applyAutomaticDamage, automaticDamageCardUpdates, snapshotDamageFormulas});
+    filterSuppressedModifiers, applyAutomaticDamage, automaticDamageCardUpdates, snapshotDamageFormulas, renderChatFlags});
   await foundry.applications.handlebars.loadTemplates([`${TEMPLATE}/damage-summary.hbs`, `${TEMPLATE}/effect-reference.hbs`]);
 });
 
