@@ -1,4 +1,3 @@
-import {t as sbsI18n} from "./i18n.mjs";
 import {normalizeFlag, normalizeFlags} from "./rules.mjs";
 import {applyFlagChanges, suppressionMatcher, suppressesFlag} from "./flag-changes.mjs";
 import {ATTACK_RANGE_FLAGS} from "./attack-range.mjs";
@@ -7,9 +6,19 @@ import {attackPenaltyFlags} from "./attack-penalties.mjs";
 export const EQUIPMENT_FLAGS = ["stored", "carried", "equipped", "off-hand", "main-hand", "two-hands"];
 const LIGHT_FLAGS = ["bright-light", "dim-light", "dark-light", "pitch-dark-light"];
 const CARD_RANKS = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "jack", "queen", "king", "ace"];
+const NATIVE_MODIFIER_FLAGS = {
+  "SWADE.Wounds": "wounds", "SWADE.Fatigue": "fatigue", "SWADE.Distr": "distracted",
+  "SWADE.Encumbered": "encumbered", "SWADE.Conv": "conviction", "SWADE.Joker": "joker",
+  "SWADE.Running": "running", "SWADE.TargetVulnerable": "target-is-vulnerable",
+  "SWADE.Unfamiliar.2": "unfamiliar-2", "SWADE.Unfamiliar.4": "unfamiliar-4",
+  "SWADE.Aiming": "aiming", "SWADE.Snapfire": "snapfire", "SWADE.UnstablePlatform": "unstable-platform",
+  "SWADE.DesperateAttack.2": "desperate-attack-2", "SWADE.DesperateAttack.4": "desperate-attack-4",
+  "SWADE.GangUp": "gang-up", "SWADE.ScaleDifference": "scale-difference"
+};
 const JOKER_RANKS = {96: "green-joker", 97: "blue-joker", 98: "black-joker", 99: "red-joker"};
 export const STANDARD_FLAGS = ["wounds", "fatigue", "distracted", "encumbered", "conviction", "joker", "attack", "damage", "trait", "opposed", "support", "test", "success", "fail", "critical-failure", "raise-1", "power-preparation", "power-maintain", "attribute", "skill", "power", "weapon", "melee", "ranged", "gear", "armor", "shield", "consumable", "edge", "hindrance", "ability", "ancestry", "wildcard", "extra", "agility", "smarts", "spirit", "strength", "vigor", ...EQUIPMENT_FLAGS,
-  "vehicle", ...ATTACK_RANGE_FLAGS, "range-penalty", "recoil", ...LIGHT_FLAGS, ...LIGHT_FLAGS.slice(1).map(flag => `${flag}-penalty`),
+  "vehicle", "free-attack", "called-shot", "called-shot-head", ...Object.values(NATIVE_MODIFIER_FLAGS),
+  ...ATTACK_RANGE_FLAGS, "range-penalty", "recoil", ...LIGHT_FLAGS, ...LIGHT_FLAGS.slice(1).map(flag => `${flag}-penalty`),
   ...["light", "medium", "heavy", "near-total"].flatMap(level => [`${level}-cover`, `${level}-cover-penalty`]),
   "shake-off", "opposed-roll", "card-face", "card-number", "card-joker", ...[...CARD_RANKS, ...Object.values(JOKER_RANKS)].map(rank => `card-${rank}`)];
 const physical = new Set(["weapon", "armor", "shield", "gear", "consumable"]);
@@ -51,6 +60,13 @@ export function automaticFlags(doc, token) {
   if (doc?.documentName === "ActiveEffect") return normalizeFlags([normalizeFlag(doc.name)]);
   if (doc?.documentName === "Item") {
     const flags = [normalizeFlag(doc.name), ...equipmentFlags(doc)];
+    if (doc.type === "shield") flags.push("shield");
+    if (doc.type === "armor") {
+      flags.push("armor");
+      for (const [location, covered] of Object.entries(doc.system?.locations ?? {})) {
+        if (covered) flags.push(`armor-${location}`);
+      }
+    }
     if (doc.type === "power") {
       flags.push(normalizeFlag(doc.system?.arcane), ...normalizeFlags(doc.system?.trapping).map(name => `trapping-${name}`));
     }
@@ -85,11 +101,9 @@ export function isFlagSuppressed(doc, flag) { return suppressesFlag(flagEffects(
 // names across languages, and accept explicit flags supplied by integrations.
 export function modifierFlags(modifier = {}) {
   const label = String(modifier.label ?? "");
-  const canonical = {"SWADE.Wounds": "wounds", "SWADE.Fatigue": "fatigue", "SWADE.Distr": "distracted",
-    "SWADE.Encumbered": "encumbered", "SWADE.Conv": "conviction", "SWADE.Joker": "joker"};
   const flags = Array.isArray(modifier.flags) || typeof modifier.flags === "string" ? modifier.flags
     : modifier.flags?.["swade-better-effects"]?.tags;
-  return normalizeFlags([label, ...normalizeFlags(flags), ...normalizeFlags(modifier.tags), ...attackPenaltyFlags(modifier), ...Object.entries(canonical)
+  return normalizeFlags([modifier.aim ? "aiming" : "", label, ...normalizeFlags(flags), ...normalizeFlags(modifier.tags), ...attackPenaltyFlags(modifier), ...Object.entries(NATIVE_MODIFIER_FLAGS)
     .filter(([key]) => label === key || label === globalThis.game?.i18n?.localize(key)).map(([, flag]) => flag)]);
 }
 
@@ -107,8 +121,20 @@ export function filterSuppressedModifiers(actor, modifiers) {
   return modifiers;
 }
 
-function suppliedFlags(doc, token) {
-  let flags = normalizeFlags([...automaticFlags(doc, token), ...customFlags(doc)]);
+function equippedItemFlags(doc) {
+  if (doc.documentName !== "Actor") return [];
+  const flags = [];
+  for (const item of doc.items ?? []) {
+    if (isGear(item) && Number(item.system.equipStatus) > 1 && Number(item.system.quantity ?? 1) > 0) {
+      flags.push(...effectiveFlags(item));
+    }
+  }
+  globalThis.Hooks?.callAll("swadeBetterEffectsEquipmentFlags", doc, flags);
+  return flags;
+}
+
+function suppliedFlags(doc, token, equipment = []) {
+  let flags = normalizeFlags([...automaticFlags(doc, token), ...customFlags(doc), ...equipment]);
   if (isGear(doc)) {
     const state = equipmentFlags(doc)[0];
     flags = flags.filter(flag => !EQUIPMENT_FLAGS.includes(flag) || flag === state);
@@ -118,31 +144,36 @@ function suppliedFlags(doc, token) {
 
 export function effectiveFlags(doc, token) {
   if (!doc) return [];
-  const excluded = new Set(excludedFlags(doc));
-  const flags = suppliedFlags(doc, token);
   const isActor = doc.documentName === "Actor";
   const resolving = isActor ? resolvingActorFlags : resolvingDocumentFlags;
   // A hook can access a lazy token actor while it is being constructed. Foundry
   // may construct another Actor for the same Token before publishing the first.
   const key = isActor ? doc.token ?? doc : doc;
-  if (!resolving.has(key)) {
+  let flags;
+  if (resolving.has(key)) flags = suppliedFlags(doc, token);
+  else {
     resolving.add(key);
-    try { globalThis.Hooks?.callAll("swadeBetterEffectsDocumentFlags", doc, token, flags); }
+    try {
+      flags = suppliedFlags(doc, token, equippedItemFlags(doc));
+      globalThis.Hooks?.callAll("swadeBetterEffectsDocumentFlags", doc, token, flags);
+    }
     finally { resolving.delete(key); }
   }
+  const excluded = new Set(excludedFlags(doc));
   return normalizeFlags(flags).filter(flag => !excluded.has(flag));
 }
 
 export function flagInputData(doc, value) {
   const requested = new Set(normalizeFlags(value));
-  const generated = new Set([...automaticFlags(doc), ...applyFlagChanges([], flagEffects(doc))]);
+  const equipment = equippedItemFlags(doc);
+  const generated = new Set([...automaticFlags(doc), ...equipment, ...applyFlagChanges([], flagEffects(doc))]);
   const current = new Set(effectiveFlags(doc));
   // Preserve stored flags hidden by an effect, but respect deletions from the
   // visible list, including deletions of generated and effect-supplied flags.
   const preserved = customFlags(doc).filter(flag => !current.has(flag) || requested.has(flag) && generated.has(flag));
   let tags = normalizeFlags([...preserved, ...[...requested].filter(flag => !generated.has(flag))]);
   if (isGear(doc)) tags = tags.filter(flag => !EQUIPMENT_FLAGS.includes(flag));
-  const excludedTags = normalizeFlags([...excludedFlags(doc), ...suppliedFlags(doc).filter(flag => !requested.has(flag))]).filter(flag => !requested.has(flag));
+  const excludedTags = normalizeFlags([...excludedFlags(doc), ...suppliedFlags(doc, undefined, equipment).filter(flag => !requested.has(flag))]).filter(flag => !requested.has(flag));
   return {tags, excludedTags};
 }
 
@@ -157,7 +188,7 @@ export function flagsAfterAncestryChange(doc, name) {
   return {excludedTags: excludedFlags(doc).filter(excluded => excluded !== flag)};
 }
 
-export function rollCategoryFlags(item, {kind = sbsI18n("swade-better-effects.UI.damage_6f5a5c61cc"), attribute, skill} = {}) {
+export function rollCategoryFlags(item, {kind = "damage", attribute, skill} = {}) {
   const flags = [kind, attribute, normalizeFlag(skill?.name ?? skill)];
   if (kind !== "damage") flags.push("trait", skill ? "skill" : "attribute");
   if (item?.type === "power") flags.push("power");

@@ -11,7 +11,7 @@ import {initializeSwadeTools} from "./swade-tools.mjs";
 import {installMapDialog} from "./map.mjs";
 import {installEffectSuppression} from "./suppression.mjs";
 import {installOpposedRolls, managesAttackRows, openOpposedRoll} from "./opposed.mjs";
-import {automaticDamageCardUpdates, inlineDamageMessage, rollInlineDamage, saveTemplateDamage} from "./inline-damage.mjs";
+import {automaticDamageCardUpdates, inlineDamageMessage, recordDamageResolution, rollInlineDamage, saveTemplateDamage} from "./inline-damage.mjs";
 import {snapshotDamageFormulas} from "./damage-formulas.mjs";
 import {buildRollRequest, configureRollRequest, generateRollRequest, installRollRequests, openBoundRollRequest, openRollRequest, postApplicationRequest, renderRollRequest, rollRequestedTrait} from "./requests.mjs";
 import {migrateRollRequestLibrary, openRollRequestLibrary} from "./request-library.mjs";
@@ -32,6 +32,7 @@ import {registerTileLights} from "./light.mjs";
 import {activeVisorTint, registerSenseVision} from "./sense-vision.mjs";
 import {installEffectVisibility} from "./visibility.mjs";
 import {registerOnsets} from "./onset.mjs";
+import {registerFreeAttackPreset} from "./roll-flags.mjs";
 import {renderChatFlags} from "./chat-flags.mjs";
 
 class EffectTemplateData extends foundry.abstract.TypeDataModel {
@@ -83,6 +84,7 @@ Hooks.once("init", () => {
 });
 
 Hooks.once("setup", async () => {
+  registerFreeAttackPreset();
   const NativeWizard = game.swade.apps.ActiveEffectWizard;
   initializeWizard(); installSheetDrops(); registerCanvasDrops(); installMapDialog(); installOpposedRolls();
   installEffectImports();
@@ -95,7 +97,7 @@ Hooks.once("setup", async () => {
     openFlagLibrary: () => new FlagLibrary().render({force: true}), openOpposedRoll, managesAttackRows, openRollRequest, openBoundRollRequest, openRollRequestLibrary, rollRequestedTrait,
     buildRollRequest, configureRollRequest, generateRollRequest, postApplicationRequest, makeRollContext: makeContext, powerRollModifier, setPowerPreparation, effectCatalog, pickEffect,
     saveTemplateDamage, inlineDamageMessage, rollInlineDamage, openCombatAbilities, snapshotItemApplications, runDefensiveApplications, activeVisorTint,
-    filterSuppressedModifiers, applyAutomaticDamage, automaticDamageCardUpdates, snapshotDamageFormulas, renderChatFlags});
+    filterSuppressedModifiers, applyAutomaticDamage, automaticDamageCardUpdates, recordDamageResolution, snapshotDamageFormulas, renderChatFlags});
   await foundry.applications.handlebars.loadTemplates([`${TEMPLATE}/damage-summary.hbs`, `${TEMPLATE}/effect-reference.hbs`]);
 });
 

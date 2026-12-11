@@ -5,7 +5,7 @@ import {documentFlags, rememberFlags, rollTarget} from "./flags.mjs";
 import {normalizeFlags, resolveTrait} from "./rules.mjs";
 import {hudActionFlag, rollCategoryFlags} from "./default-flags.mjs";
 import {withOpposition} from "./opposed-context.mjs";
-import {messageTargets} from "./chat-flags.mjs";
+import {messageCalledShot, messageTargets} from "./chat-flags.mjs";
 import {resolveRollNotes} from "./note-rules.mjs";
 import {cleanRollNote} from "./roll-notes.mjs";
 import {criticalFailure, withRollOutcome} from "./roll-outcomes.mjs";
@@ -13,6 +13,8 @@ import {applyDamageFormula, sharedDamageRules, snapshotDamageFormulas} from "./d
 import {inlineDamageModifiers} from "./inline-damage-data.mjs";
 import {ATTACK_RANGE_FLAGS, attackRanges, rollFlagsAtTarget} from "./attack-range.mjs";
 import {firingAction} from "./attack-penalties.mjs";
+import {actionNameFlag, withCalledShotFlags, withModifierFlags} from "./roll-flags.mjs";
+import {applyArcaneProtectionToTrait, applyArcaneResistanceToTrait, deferArcaneResistance, snapshotArcaneProtection} from "./arcane-resistance.mjs";
 
 function actorToken(actor) {
   if (actor?.token) return actor.token;
@@ -25,11 +27,11 @@ export function makeContext(actor, item, flags = [], options = {}) {
   const attackerFlags = normalizeFlags([...documentFlags(actor, token), ...documentFlags(token)]);
   const itemFlags = documentFlags(item);
   const {rules: attackerRules, notes: attackerNotes} = collectRollEffects(actor, item, attackerFlags);
-  const context = {version: 1, hasRoll: true, roll: normalizeFlags([...flags, ...attackerFlags, ...itemFlags, ...rollCategoryFlags(item, options)]), attacker: attackerFlags, item: itemFlags,
+  const context = {version: 1, hasRoll: true, roll: normalizeFlags([...flags, ...attackerFlags, ...itemFlags, actionNameFlag(item, options), ...rollCategoryFlags(item, options)]), attacker: attackerFlags, item: itemFlags,
     attribute: options.attribute ?? options.skill?.system?.attribute, rollType: options.kind ?? "damage",
     skill: options.skill ? {id: options.skill.id ?? null, name: options.skill.name ?? String(options.skill), modifier: Number(options.skill.system?.die?.modifier ?? 0)} : null,
     attributeModifier: Number(actor?.system.attributes?.[options.attribute]?.die?.modifier ?? 0),
-    actorUuid: actor?.uuid ?? null, tokenUuid: token?.uuid ?? null, itemUuid: item?.uuid ?? null,
+    actorUuid: actor?.uuid ?? null, tokenUuid: token?.uuid ?? null, sourceDisposition: token?.disposition, itemUuid: item?.uuid ?? null,
     targetUuids: [...(game.user.targets ?? [])].map(target => target.document.uuid),
     attackerRules, attackerNotes};
   if (options.kind === "trait" && options.rangeAttack !== false && (firingAction(item, options) || options.recoil)) {
@@ -65,8 +67,8 @@ export function snapshotRollNotes(context, message) {
 const nativeDamage = new WeakMap();
 const inlineDamageTerms = new WeakMap();
 
-export function tagRoll(roll, flags, {actor, item, token, targetUuids, deferDamage = false, inlineDamage = false} = {}) {
-  const context = makeContext(actor, item, flags, {token});
+export function tagRoll(roll, flags, {actor, item, token, targetUuids, deferDamage = false, inlineDamage = false, action, flavour, modifiers, calledShot} = {}) {
+  const context = withCalledShotFlags(withModifierFlags(makeContext(actor, item, flags, {token, action, flavour}), modifiers), calledShot);
   context.rollType = "damage";
   if (inlineDamage) context.inlineDamage = true;
   if (targetUuids) context.targetUuids = targetUuids;
@@ -99,13 +101,17 @@ export function isTraitMessage(message) {
     || message.getFlag(MODULE_ID, "context")?.rollType === "trait" || fromTerms(roll.terms)?.rollType === "trait");
 }
 
-export function traitAdjustment(context, token, {includeDefender = true} = {}) {
+export function traitAdjustment(context, token, {includeDefender = true, castingTargets} = {}) {
+  if (castingTargets) snapshotArcaneProtection(context, castingTargets);
+  context = withCalledShotFlags(context);
   const actor = token?.actor;
   const {flags: target} = rollTarget(context, token);
   const roll = rollFlagsAtTarget(context, token?.document?.uuid ?? token?.uuid);
   if (roll !== context.roll) context = {...context, roll};
   const result = resolveTrait({context: {...context, target}, attackerRules: context.attackerRules ?? [],
     defenderRules: includeDefender ? collectRules(actor, undefined, target) : []});
+  if (context.roll?.includes("power") && (!castingTargets || !deferArcaneResistance(castingTargets))) applyArcaneResistanceToTrait(context, actor, result);
+  if (!castingTargets || castingTargets.length < 2) applyArcaneProtectionToTrait(context, token, actor, result);
   Hooks.callAll("swadeBetterEffectsTraitAdjustment", context, token, result);
   return result;
 }
@@ -150,12 +156,17 @@ export function storedRollContext(message) {
 
 export function messageContext(message) {
   const saved = storedRollContext(message);
-  if (saved) return outcomeContext(message, saved);
+  const roll = damageRoll(message);
+  const shot = messageCalledShot(message);
+  if (saved) {
+    return outcomeContext(message, withCalledShotFlags(withModifierFlags(saved, roll?.options?.modifiers), shot));
+  }
   const {actor, item} = messageSources(message);
   const tools = message.flags?.["swade-tools"];
   const skill = actor?.items.find(i => i.type === "skill" && i.name === tools?.skill);
-  return outcomeContext(message, makeContext(actor, item, [], {kind: isTraitMessage(message) ? "trait" : "damage", skill,
-    attribute: tools?.attribute, rangeAttack: false}));
+  const context = makeContext(actor, item, [], {kind: isTraitMessage(message) ? "trait" : "damage", skill,
+    attribute: tools?.attribute, flavour: message.flavor, rangeAttack: false});
+  return outcomeContext(message, withCalledShotFlags(withModifierFlags(context, roll?.options?.modifiers), shot));
 }
 
 function outcomeContext(message, context) {
@@ -233,8 +244,8 @@ export function registerRollHooks() {
       }
       modifiers.splice(0, modifiers.length, ...inlineDamageModifiers(modifiers));
     }
-    tagRoll(roll, options?.effectFlags ?? [], {actor, item, deferDamage: true, inlineDamage: !!targetUuid,
-      targetUuids: targetUuid ? [targetUuid] : undefined});
+    tagRoll(roll, options?.effectFlags ?? [], {actor, item, modifiers, action: options?.sbsTargetingAction ?? options?.action, flavour: options?.flavour, deferDamage: true, inlineDamage: !!targetUuid,
+      calledShot: options?.["swade-better-called-shots"], targetUuids: targetUuid ? [targetUuid] : undefined});
     if (targetUuid && roll.terms[0]) {
       inlineDamageTerms.set(roll.terms[0], roll.terms.length);
     }
@@ -245,13 +256,15 @@ export function registerRollHooks() {
     if (modifiers.some(mod => mod.label === "SWADE.GangUp" || mod.label === game.i18n.localize("SWADE.GangUp"))) flags.push("gang-up");
     const tokenUuid = options.sbeOpposition?.defenderUuid ?? options.sbeResponse?.defenderUuid ?? options.sbeRequest?.tokenUuid ?? options.sbeLingeringSource?.tokenUuid;
     const defender = tokenUuid ? foundry.utils.fromUuidSync(tokenUuid) : null;
-    const context = withOpposition(makeContext(actor, options.item, flags, {kind: "trait", token: defender, skill: isAttribute ? null : skillOrAttribute,
-      attribute: isAttribute ? skillOrAttribute : skillOrAttribute.system.attribute, action: options.sbsTargetingAction,
+    const context = withOpposition(withModifierFlags(makeContext(actor, options.item, flags, {kind: "trait", token: defender, skill: isAttribute ? null : skillOrAttribute,
+      attribute: isAttribute ? skillOrAttribute : skillOrAttribute.system.attribute, action: options.sbsTargetingAction ?? options.action,
       flavour: options.flavour, recoil: options.betterCombatRecoil !== undefined,
       rangeAttack: !options.sbeRequest && !options.sbeOpposition && !options.sbeResponse && !options.sbsResistance
-        && !options.betterCombatPoweredResistance && !options.sbeLingeringSource}), options.sbeOpposition);
+        && !options.betterCombatPoweredResistance && !options.sbeLingeringSource}), modifiers), options.sbeOpposition);
     if (options.sbeRequest) { context.request = structuredClone(options.sbeRequest); roll.targetNumber = options.sbeRequest.targetNumber; }
     if (options.sbeResponse) { context.response = structuredClone(options.sbeResponse); roll.targetNumber = options.sbeResponse.targetNumber; }
+    if (options.sbsResistance || options.betterCombatPoweredResistance || options.sbeLingeringSource
+      || options.item?.system.actions?.additional?.[options.sbsTargetingAction ?? options.action]?.type === "resist") context.resistance = true;
     const lingeringOpposition = options.sbeRequest?.opposition;
     if (lingeringOpposition) {
       context.opposed = lingeringOpposition.flags;
@@ -271,7 +284,9 @@ export function registerRollHooks() {
     if (opponent) roll.targetNumber = opponent.targetNumber;
     if (untargeted) context.targetUuids = [];
     if (options.sbeLingeringSource) context.targetUuids = options.sbeLingeringSource.targetUuid ? [options.sbeLingeringSource.targetUuid] : [];
-    const result = traitAdjustment(context, target);
+    const castingTargets = options.item?.type === "power" && !untargeted && !opponent && !opposing
+      ? [...game.user.targets].map(token => token.document ?? token) : undefined;
+    const result = traitAdjustment(context, target, {castingTargets});
     modifiers.push(...result.applied);
     if (options.sbeLingeringSource) {
       // Native suppressChat serializes every modifier, including ignored ones.
@@ -285,7 +300,15 @@ export function registerRollHooks() {
   Hooks.on("swadePreRollAttribute", (actor, attribute, roll, modifiers, options) => trait(actor, attribute, roll, modifiers, options, true));
   Hooks.on("preCreateChatMessage", message => {
     const damage = isDamageMessage(message);
-    if (!damage && !isTraitMessage(message)) return;
+    const trait = isTraitMessage(message);
+    if (!damage && !trait) {
+      const roll = damageRoll(message);
+      if (!roll) return;
+      const shot = messageCalledShot(message);
+      const context = withCalledShotFlags(withModifierFlags({roll: [], rollType: "other"}, roll.options?.modifiers), shot);
+      if (context.roll.length) message.updateSource({[`flags.${MODULE_ID}.context`]: context});
+      return;
+    }
     const context = structuredClone(messageContext(message));
     context.rollType = damage ? "damage" : "trait";
     if (damage) { context.ap = damageAP(message); context.isHeavyWeapon = damageIsHeavyWeapon(message); }

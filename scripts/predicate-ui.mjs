@@ -1,8 +1,6 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {SOURCES} from "./constants.mjs";
 import {normalizePattern} from "./rules.mjs";
-import {catalogFlags} from "./flags.mjs";
-import {bindFlagSuggestions} from "../../swade-better-setting/scripts/flag-suggestions.mjs";
 
 const element = (tag, text, className) => {
   const el = document.createElement(tag);
@@ -45,9 +43,9 @@ export function mountPredicate(container, predicate, onChange = () => {}) {
       }
       source.addEventListener("change", event => { event.stopPropagation(); flagNode.source = source.value; onChange(); });
       const input = element("input"); input.type = "text"; input.value = flagNode.flag; input.placeholder = sbsI18n("swade-better-effects.UI.fire_dc9f28b12d"); input.setAttribute("aria-label", sbsI18n("swade-better-effects.UI.Flag_552127973f"));
+      input.autocomplete = "off";
       input.addEventListener("change", event => { event.stopPropagation(); flagNode.flag = normalizePattern(input.value); input.value = flagNode.flag; onChange(); });
       bar.append(source, input);
-      bindFlagSuggestions(input, catalogFlags, {normalize: normalizePattern});
     } else if (node.op === "not") {
       root.append(renderNode(node.child, depth + 1));
     } else {

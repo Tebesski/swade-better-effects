@@ -9,7 +9,7 @@
     <label for="{{id}}-penalty">{{localize "swade-better-effects.UI.Penalty_241c754092"}}</label>
     <div class="form-fields"><input id="{{id}}-penalty" type="number" step="1" name="penalty" value="{{values.penalty}}" placeholder="0"></div>
   </div>
-  <div class="form-group"><label for="{{id}}-flags">{{localize "swade-better-effects.UI.Flags_f38d9950af"}}</label><div class="form-fields"><input id="{{id}}-flags" type="text" name="flags" value="{{values.flags}}" placeholder="{{localize "swade-better-effects.UI.firegrapple_9d0d22e4a2"}}"></div></div>
+  <div class="form-group"><label for="{{id}}-flags">{{localize "swade-better-effects.UI.Flags_f38d9950af"}}</label><div class="form-fields"><input id="{{id}}-flags" type="text" name="flags" value="{{values.flags}}" placeholder="{{localize "swade-better-effects.UI.firegrapple_9d0d22e4a2"}}" autocomplete="off"></div></div>
   {{#if players}}<fieldset class="sbe-request-recipients"><legend>{{localize "swade-better-effects.UI.Players_84e12ac655"}}</legend>{{#each players}}<label><input type="checkbox" name="recipient" value="{{id}}" {{#if selected}}checked{{/if}}> <span>{{name}}</span></label>{{/each}}</fieldset>{{/if}}
   <footer class="form-footer"><button type="button" data-action="saveRequest"><i class="fa-solid fa-bookmark" inert></i> {{localize "swade-better-effects.UI.Saverequest_d756eb992a"}}</button><button type="submit"><i class="fa-solid fa-dice" inert></i> {{#if configuring}}{{localize "swade-better-effects.UI.UseRequest_a8f2610dc3"}}{{else}}{{localize "swade-better-effects.UI.GenerateRequest_a63efac7d8"}}{{/if}}</button></footer>
 </section>

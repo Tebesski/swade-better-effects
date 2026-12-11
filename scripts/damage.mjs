@@ -75,7 +75,7 @@ async function commitDamage(app, actor, token, message, values) {
 }
 
 function resultFor(actor, values) {
-  return calculateWounds({...values, shaken: actor.system.status?.isShaken, hardy: actor.getFlag("swade", "hardy"), woundCap: game.settings.get("swade", "woundCap")});
+  return calculateWounds({...values, shaken: actor.statuses.has("shaken"), hardy: actor.getFlag("swade", "hardy"), woundCap: game.settings.get("swade", "woundCap")});
 }
 
 async function ensureStatus(actor, id, active) {
@@ -179,7 +179,8 @@ export class ConditionalDamageApplicator extends foundry.applications.api.Handle
       const wasShaken = this.actor.statuses.has("shaken");
       const context = {damage: {total: this.values.damage, ap: this.values.ap}, status: result.status,
         wounds: {applied: result.wounds, taken: remaining, soaked: this.bestSoak}, isHeavyWeapon: this.values.heavyWeapon,
-        flags: this.values.flags, doubleShaken: result.wounds === 1 && this.values.damage < this.values.effectiveToughness + 4 && !!this.actor.system.status?.isShaken};
+        flags: this.values.flags, tokenUuid: this.token.uuid,
+        doubleShaken: result.wounds === 1 && this.values.damage < this.values.effectiveToughness + 4 && wasShaken};
       const combat = game.modules.get("swade-better-combat")?.api;
       const allowed = combat?.canApplyDamage?.(this.actor, context, remaining, result.status)
         ?? Hooks.call("swadePreCalcWounds", this.actor, context, remaining, result.status);
@@ -191,6 +192,7 @@ export class ConditionalDamageApplicator extends foundry.applications.api.Handle
         location: this.message.flags?.["swade-better-called-shots"]?.shot?.id, source: this.message.speaker, message: this.message,
         automatic, damageApplicationId}) : {};
       const fullySoaked = this.attemptedSoak && this.bestSoak >= result.wounds && result.wounds > 0;
+      context.shakenAfterDamage = !fullySoaked && result.status !== "none";
       try {
         if (fullySoaked || result.status !== "none") {
           const shaken = !fullySoaked;
@@ -203,9 +205,10 @@ export class ConditionalDamageApplicator extends foundry.applications.api.Handle
         ui.notifications.error(error.message, {console: true});
       }
       const applied = {shaken: !wasShaken && this.actor.statuses.has("shaken"), wounds: remaining, ...injuries};
-      this.sbeOutcome = fullySoaked ? "soaked" : remaining || result.status !== "none" ? "damaged" : "none";
-      const undo = this.sbeOutcome === "damaged" ? damageChange(this.actor, before, damageApplicationId) : undefined;
-      const resolution = {...applied, damage: this.values.damage, state: this.sbeOutcome, undo};
+      const undo = fullySoaked ? undefined : damageChange(this.actor, before, damageApplicationId);
+      this.sbeOutcome = fullySoaked ? "soaked" : undo ? "damaged" : "none";
+      const resolution = {...applied, damage: this.values.damage, state: this.sbeOutcome, undo,
+        ...(automatic && this.sbeOutcome === "none" && this.values.immunity && {reason: this.values.immunity})};
       if (!automatic) await recordDamageResolution(this.message, this.token, this.sbeOutcome, true, undo);
       onApplied?.(resolution);
       await combat?.spendArmorForDamage?.(this.message, this.token, {wounds: remaining,
@@ -315,6 +318,9 @@ export function renderDamageMessage(message, html) {
   const damage = isDamageMessage(message);
   if (message.isContentVisible === false) return;
   if (!damage && !isTraitMessage(message)) {
+    if (saved?.rollType === "other" && saved.roll?.length && !html.querySelector(".sbe-chat-roll-flags")) {
+      renderChatFlags(message, html, messageContext(message));
+    }
     if (templateDamageRecords(message).length) renderOpposedRoll(message, html, messageContext(message));
     return;
   }

@@ -12,6 +12,14 @@ import {moduleScriptBase} from "./module-imports.mjs";
 import {setInlineAttackOutcome, setInlineDamageDefense} from "./inline-damage.mjs";
 import {toolsDamageHits} from "./inline-damage-data.mjs";
 import {firingAction, isActionRecoil} from "./attack-penalties.mjs";
+import {withModifierFlags} from "./roll-flags.mjs";
+
+function toolsModifierFlags(roller, context) {
+  return withModifierFlags(context, (roller.reasons ?? []).flatMap(reason => {
+    const index = reason.lastIndexOf(": ");
+    return index < 0 ? [] : [{label: reason.slice(0, index), value: reason.slice(index + 2)}];
+  }));
+}
 
 // Keep SWADE Tools' target labels, application handlers, and soak workflow. Supply an
 // equivalent defense only while its synchronous target calculation is running.
@@ -78,9 +86,12 @@ export async function initializeSwadeTools() {
       const skill = this.actor.items.find(item => item.type === "skill" && item.name === this.skillName);
       const rangeTargets = String(this.usetarget ?? "").split(",").map(id => canvas.tokens?.get(id)?.document).filter(Boolean);
       const target = rangeTargets[0] ?? game.user.targets.first();
-      const context = makeContext(this.actor, this.item, [], {kind: "trait", skill, attribute: this.sbeAttribute ?? skill?.system.attribute,
-        action: this.action, rangeTargets: rangeTargets.length ? rangeTargets : undefined});
-      const result = traitAdjustment(context, target, {includeDefender: !this.item});
+      const context = toolsModifierFlags(this, makeContext(this.actor, this.item, [], {kind: "trait", skill, attribute: this.sbeAttribute ?? skill?.system.attribute,
+        action: this.action, rangeTargets: rangeTargets.length ? rangeTargets : undefined}));
+      const castingTargets = this.item?.type === "power" ? (rangeTargets.length ? rangeTargets
+        : [...game.user.targets].map(token => token.document ?? token)) : undefined;
+      if (castingTargets?.length) context.targetUuids = castingTargets.map(token => token.uuid);
+      const result = traitAdjustment(context, target, {includeDefender: !this.item, castingTargets});
       context.traitApplied = result.value;
       context.traitTargetUuid = !this.item ? (target?.document ?? target)?.uuid ?? null : null;
       for (const mod of result.applied) this.reasons.push(`${mod.label}: ${mod.value}`);
@@ -89,11 +100,11 @@ export async function initializeSwadeTools() {
       return roll;
     });
     wrapMethod(BasicRoll.prototype, "buildDamageRoll", async function (original, damage, modifier, raise, raisedie = 6) {
-      const context = makeContext(this.actor, this.item);
+      const context = toolsModifierFlags(this, makeContext(this.actor, this.item, [], {action: this.action}));
       const targets = String(this.usetarget ?? "").split(",").map(id => canvas.tokens?.get(id)?.document.uuid).filter(Boolean);
       if (targets.length) context.targetUuids = targets;
       const rules = sharedDamageRules(context);
-      if (!rules.length) return original(damage, modifier, raise, raisedie);
+      if (!rules.length) return setRollContext(await original(damage, modifier, raise, raisedie), context);
       const bonus = raise ? `+1d${raisedie}x` : "";
       const base = `${this.explodeAllDice(damage)}${bonus}${this.prepareModifier(modifier)}`;
       this.roll = new CONFIG.Dice.SwadeRoll(damageFormula(base, rules, true));

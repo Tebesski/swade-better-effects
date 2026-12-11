@@ -19,7 +19,8 @@ test("reentrant flag hooks for the same unlinked token keep its built-in flags",
   }};
   const other = {...actor, token: {...token}};
   let calls = 0;
-  globalThis.Hooks = {callAll(_hook, doc, _token, flags) {
+  globalThis.Hooks = {callAll(hook, doc, _token, flags) {
+    if (hook !== "swadeBetterEffectsDocumentFlags") return;
     calls++;
     if (doc === actor) {
       // Materializing the token's actor again can produce a different instance.

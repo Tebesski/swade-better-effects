@@ -7,6 +7,7 @@
     }
   },
   "SBE": {
+    "FreeAttack": "Free Attack",
     "HideFromPlayers": "Hide from players",
     "Onset": "Onset",
     "OnsetUnits": "Onset units",

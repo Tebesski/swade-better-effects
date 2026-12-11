@@ -4,14 +4,21 @@ import {collectEffectRules, collectRules} from "./effects.mjs";
 import {rollTarget} from "./flags.mjs";
 import {damageRuleKey, matchingDamageRules} from "./rules.mjs";
 import {rollFlagsAtTarget} from "./attack-range.mjs";
+import {withCalledShotFlags} from "./roll-flags.mjs";
+import {appendArcaneProtectionDamage, appendArcaneResistanceDamage} from "./arcane-resistance.mjs";
 
 export function damageRulesForTarget(context, actor, token) {
+  context = withCalledShotFlags(context);
   const roll = rollFlagsAtTarget(context, token?.document?.uuid ?? token?.uuid);
   if (roll !== context.roll) context = {...context, roll};
   const {item, flags: target} = rollTarget(context, token, actor);
   const resolvedContext = {...context, hasRoll: true, target};
   const defenderRules = item ? collectEffectRules(item.effects, target)
     : collectRules(actor, undefined, target);
+  if (!item) {
+    appendArcaneResistanceDamage(resolvedContext, actor, defenderRules);
+    appendArcaneProtectionDamage(resolvedContext, token, actor, defenderRules);
+  }
   globalThis.Hooks?.callAll("swadeBetterEffectsDamageRules", resolvedContext, actor, token, item, defenderRules);
   return {context: resolvedContext, attackerRules: context.attackerRules ?? [], defenderRules};
 }

@@ -1,12 +1,10 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {canSeeEffect, effectDisplayMode, hiddenFromPlayers, hidePrivateEffectRows, setEffectVisibility} from "./visibility.mjs";
 import {ADD_ITEM_KEY, APPLICATION_KEY, DEFENSES, EFFECT_TYPE, ICON, LIGHT_KEY, MAP_KEY, MODULE_ID, OPERATIONS, RESTRICT_KEY, SENSE_KEY, SUPPRESS_KEY, TEMPLATE} from "./constants.mjs";
-import {changeSignature, conditionFor, customChangeName, emptyPredicate, hasCondition, isOwnerCondition, normalizeFlag, normalizeFlags, normalizePattern, selectorForKey, validatePredicate} from "./rules.mjs";
+import {changeSignature, conditionFor, customChangeName, emptyPredicate, hasCondition, isOwnerCondition, normalizeFlag, normalizeFlags, selectorForKey, validatePredicate} from "./rules.mjs";
 import {mountPredicate} from "./predicate-ui.mjs";
 import {changeGroups} from "./change-presets.mjs";
 import {MODIFY_FLAG_KEY, suppressionFlags} from "./flag-changes.mjs";
-import {catalogFlags} from "./flags.mjs";
-import {bindFlagSuggestions} from "../../swade-better-setting/scripts/flag-suggestions.mjs";
 import {effectiveFlags, flagInputData} from "./default-flags.mjs";
 import {NOTE_PREFIX, noteBaseKey, noteChangeKey, noteSelectorForKey} from "./note-rules.mjs";
 import {cleanRollNote} from "./roll-notes.mjs";
@@ -263,7 +261,7 @@ export function initializeWizard() {
         for (const input of this.element.querySelectorAll(".sbe-change-name input")) input.placeholder = this.draft.name;
       });
       fields.append(flagsInput); group.append(label, fields); basics.querySelector(".name").after(group);
-      bindFlagSuggestions(flagsInput, catalogFlags, {multiple: true, normalize: normalizeFlag});
+      flagsInput.autocomplete = "off";
       if (this.itemEffect) {
         basics.querySelector(".turns")?.remove();
         basics.querySelector(".behavior")?.remove();
@@ -426,7 +424,7 @@ export function initializeWizard() {
           type.value = draft.type;
           value.setAttribute("aria-label", sbsI18n("swade-better-effects.UI.Flagnames_47e5a289dc"));
           value.placeholder = sbsI18n("swade-better-effects.UI.poisoncursed_62ec9482fc");
-          bindFlagSuggestions(value, catalogFlags, {multiple: true, normalize: suppress ? normalizePattern : normalizeFlag});
+          value.autocomplete = "off";
           value.addEventListener("change", () => { draft.value = (suppress ? suppressionFlags : normalizeFlags)(value.value).join(", "); value.value = draft.value; });
         }
         const group = this.changeGroups.all.find(group => group.options.some(p => p.key === draft.key));

@@ -1,6 +1,6 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {MODULE_ID, TEMPLATE} from "./constants.mjs";
-import {messageTargets, refreshMountedChatMessage} from "./chat-flags.mjs";
+import {messageCalledShot, messageTargets, refreshMountedChatMessage} from "./chat-flags.mjs";
 import {wrapMethod} from "./effects.mjs";
 import {damageRoll, isDamageMessage, messageContext, messageSources, setRollContext, snapshotRollNotes, storedRollContext} from "./roll-context.mjs";
 import {opposedResult} from "./opposed-context.mjs";
@@ -216,6 +216,7 @@ function targetRows(message, context, {damageCard, damageActions, records, targe
     damageByTarget.set(uuid, saved);
   }
   const hasShakeOffAction = !!shakeOffAction((sourceItem(message, context) ?? item)?.system.actions?.additional);
+  const called = messageCalledShot(message);
   for (const token of byUuid.values()) {
     if (!token?.actor || (token.hidden && !game.user.isGM && !token.isOwner)) continue;
     const row = document.createElement("details"); row.className = "sbe-target-row";
@@ -225,6 +226,10 @@ function targetRows(message, context, {damageCard, damageActions, records, targe
     const image = document.createElement("img"); image.src = token.texture.src; image.alt = "";
     image.className = "sbe-target-portrait";
     name.textContent = token.name;
+    if (called?.tokenUuid === token.uuid) {
+      const location = document.createElement("small"); location.className = "sbe-target-location";
+      location.textContent = called.name; name.append(location);
+    }
     const controls = document.createElement("span"); controls.className = "sbe-target-controls";
     const button = (action, icon, label, callback, disabled = false, rightClick) => {
       const a = document.createElement("a"); a.dataset.action = action;
@@ -301,7 +306,8 @@ function targetRows(message, context, {damageCard, damageActions, records, targe
           })));
         }};
       }
-      const roll = button("target-damage", "fa-solid fa-burst", label,
+      const noEffect = resolution?.final && resolution.state === "none";
+      const roll = button("target-damage", noEffect ? "fa-solid fa-shield" : "fa-solid fa-burst", label,
         () => saved ? resolveMessageDamage(saved, {tokens: [token]}) : rollInlineDamage(message, token.uuid),
         !!resolution?.final || (saved ? !game.user.isGM : !ownedSource), rightClick);
       const box = document.createElement("span"); box.className = "sbe-target-roll-box sbe-target-damage-box";
@@ -329,6 +335,11 @@ function targetRows(message, context, {damageCard, damageActions, records, targe
         const formula = document.createElement("strong");
         formula.textContent = savedRoll.formula;
         tip.append(formula, document.createElement("hr"));
+        if (noEffect) {
+          const outcome = document.createElement("div");
+          outcome.textContent = resolution.reason ?? sbsI18n(`${MODULE_ID}.Damage.NoEffect`);
+          tip.append(outcome, document.createElement("hr"));
+        }
         const breakdown = game.modules.get("swade-better-combat")?.api?.damageBreakdown?.(savedRoll);
         if (breakdown) tip.append(breakdown);
         else if (savedRoll.dice?.length) {
@@ -359,10 +370,11 @@ function renderAttackOutcome(message, content, context, {damageCard, targets: al
   const total = opposedTN(message);
   if (!Number.isFinite(total)) return;
   const group = document.createElement("div"); group.className = "sbs-attack-outcomes";
+  const called = messageCalledShot(message);
   const targets = allTargets.filter(token => token.actor && (!token.hidden || game.user.isGM || token.isOwner));
   const results = targets.length ? targets.map(token => ({name: token.name, ...inlineAttackOutcome(message, token, context, item)}))
-    : [{hit: !damageRoll(message)?.isCritfail && total >= (damageRoll(message)?.targetNumber ?? 4),
-      raise: !damageRoll(message)?.isCritfail && total >= (damageRoll(message)?.targetNumber ?? 4) + 4}];
+    : [{hit: !damageRoll(message)?.isCritfail && total >= (called?.targetNumber ?? damageRoll(message)?.targetNumber ?? 4),
+      raise: !damageRoll(message)?.isCritfail && total >= (called?.targetNumber ?? damageRoll(message)?.targetNumber ?? 4) + 4}];
   for (const result of results) {
     const state = !result.hit ? "failure" : result.raise ? "raise" : "success";
     const row = document.createElement("p"); row.className = "sbs-attack-outcome"; row.dataset.outcome = state;
@@ -378,6 +390,7 @@ export function managesAttackRows(message, context = messageContext(message), {
   records = templateDamageRecords(message), damageCard = isDamageMessage(message),
   targets = messageTargets(message, context), item = damageSource(message, context)
 } = {}) {
+  if (messageCalledShot(message)?.kind === "item") return false;
   if (records.length) return true;
   return !!(usesTargetRows({item: sourceItem(message, context) ?? item, context, damage: damageCard})
     && opposedTN(message) !== null && targets.some(token => token.actor));
@@ -408,7 +421,7 @@ export function renderOpposedRoll(message, html, context) {
     summary.textContent = sbsI18n("swade-better-effects.UI.OpposedrollTN_91ddc08d86", {p0: (opposition.targetNumber), p1: (result.outcome), p2: (result.raises ? ` · ${result.raises} raise${result.raises === 1 ? "" : "s"}` : "")});
     content.append(summary);
   }
-  if (message.flags?.["swade-better-called-shots"]?.shot || !managesAttackRows(message, context, view)) return;
+  if (!managesAttackRows(message, context, view)) return;
   const damageActions = view.damageCard ? [] : inlineDamageActions(message, view.item);
   content.querySelector(".sbe-target-responses")?.remove();
   content.append(targetRows(message, context, {...view, damageActions}));

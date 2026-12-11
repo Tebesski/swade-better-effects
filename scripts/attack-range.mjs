@@ -47,7 +47,7 @@ export function attackRanges(actor, item, options) {
 export function rollFlagsAtTarget(context, uuid) {
   if (!context.attackRanges || !uuid) return context.roll;
   const range = context.attackRanges.find(target => target.uuid === uuid)?.flag;
-  if (range && context.roll.includes(range)) return context.roll;
+  if (range && context.roll.includes(range) && !context.roll.some(flag => flag !== range && ATTACK_RANGE_FLAGS.includes(flag))) return context.roll;
   const flags = context.roll.filter(flag => !ATTACK_RANGE_FLAGS.includes(flag));
   if (range) flags.push(range);
   return flags;

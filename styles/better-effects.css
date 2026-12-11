@@ -141,7 +141,6 @@
 .sbe-lingering-result summary { cursor: var(--cursor-pointer, pointer); }
 .sbe-lingering-result .dice-tooltip { display: block; }
 .sbe-aegis .sbe-effect-flags { grid-area: flags; }
-.sbe-aegis .sbe-effect-flags datalist { display: none; }
 .sbe-aegis .turns select { flex: 0 0 96px; width: 96px; }
 .sbe-aegis .turns input { width: 50px; }
 .sbe-aegis .sbe-onset { grid-area: onset; }
@@ -257,7 +256,6 @@
 .sbe-tags-field:has(select) input { flex-basis: 0 !important; min-width: 110px !important; }
 .sbe-tags-field select { flex: 0 0 auto !important; width: 11em !important; min-width: 170px !important; max-width: none !important; }
 .sheet-header .sbe-tags-field { flex: 0 0 100%; }
-.sbe-tags-field datalist { display: none; }
 .sbe-effect-picker { display: grid; gap: 8px; }
 .sbe-effect-sources, .sbe-effect-picker-results { display: grid; align-content: start; overflow: auto; gap: 4px; }
 .sbe-effect-sources { max-height: 180px; padding-block: 4px; }

@@ -1,11 +1,9 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {TEMPLATE} from "./constants.mjs";
 import {APPLICATION_BEHAVIOURS, APPLICATION_CONDITIONS, APPLICATION_RECIPIENTS} from "./application-data.mjs";
-import {catalogFlags} from "./flags.mjs";
-import {bindFlagSuggestions} from "../../swade-better-setting/scripts/flag-suggestions.mjs";
 import {mountOutcomeEffect, resolveOutcomeEffect} from "./lingering-config.mjs";
 import {buildRollRequest} from "./requests.mjs";
-import {normalizeFlag, normalizeFlags} from "./rules.mjs";
+import {normalizeFlags} from "./rules.mjs";
 
 const powers = () => game.modules.get("swade-better-powers")?.api;
 const templates = () => game.modules.get("swade-better-templates")?.api;
@@ -107,7 +105,6 @@ export async function configureApplication(data, actor, {combat = false, defensi
       };
       fields.behaviour.addEventListener("change", refresh);
       fields.condition.addEventListener("change", refresh);
-      bindFlagSuggestions(fields.flags, catalogFlags, {multiple: true, normalize: normalizeFlag});
       mountOutcomeEffect(form, form);
       mountMacroField(form);
       let selected = rule.modifierKey;

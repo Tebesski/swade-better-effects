@@ -3,7 +3,6 @@ import {APPLICATION_KEY, MODULE_ID, RESTRICT_KEY, SUPPRESS_KEY, TEMPLATE} from "
 import {normalizeFlag, normalizeFlags, predicateFlags} from "./rules.mjs";
 import {ancestryFlag, effectiveFlags, excludedFlags, flagActivation, flagInputData, flagsAfterAncestryChange, flagsAfterEquipmentChange, isGear, STANDARD_FLAGS} from "./default-flags.mjs";
 import {MODIFY_FLAG_KEY} from "./flag-changes.mjs";
-import {bindFlagSuggestions} from "../../swade-better-setting/scripts/flag-suggestions.mjs";
 
 export const documentFlags = effectiveFlags;
 
@@ -242,10 +241,6 @@ export class DocumentFlagsEditor extends foundry.applications.api.HandlebarsAppl
   };
   static PARTS = {form: {template: `${TEMPLATE}/document-flags.hbs`}};
   async _prepareContext() { return {name: this.document.name, tags: documentFlags(this.document).join(", "), editable: this.document.isOwner, inputId: `${this.id}-flags`, isGear: isGear(this.document), activation: flagActivation(this.document)}; }
-  async _onRender(context, options) {
-    await super._onRender(context, options);
-    bindFlagSuggestions(this.element.querySelector('[name="tags"]'), catalogFlags, {multiple: true, normalize: normalizeFlag});
-  }
   static async save(_event, _form, data) {
     if (this.document.isOwner) await saveDocumentFlags(this.document, data.object.tags, data.object.flagActivation);
   }
@@ -279,6 +274,7 @@ export function injectFlagField(app, html) {
   const label = document.createElement("label"); label.textContent = sbsI18n("swade-better-effects.UI.Flags_f38d9950af");
   const fields = document.createElement("div"); fields.className = "form-fields";
   const input = document.createElement("input"); input.type = "text"; input.value = documentFlags(doc).join(", ");
+  input.autocomplete = "off";
   input.placeholder = sbsI18n("swade-better-effects.UI.firesilver_8578cc40fc"); input.disabled = !doc.isOwner;
   input.id = `${app.id}-sbe-flags`; label.htmlFor = input.id;
   input.setAttribute("aria-label", sbsI18n("swade-better-effects.UI.Flags_f38d9950af"));
@@ -302,5 +298,4 @@ export function injectFlagField(app, html) {
   const trademark = properties?.querySelector('[name="system.trademark"]')?.closest(".form-group");
   if (effectName) effectName.after(group);
   else if (trademark) trademark.before(group); else if (effects) effects.append(group); else target.append(group);
-  bindFlagSuggestions(input, catalogFlags, {multiple: true, normalize: normalizeFlag});
 }

@@ -29,7 +29,18 @@ function accordion(label, className) {
   return details;
 }
 
+export function messageCalledShot(message) {
+  if (message.flags?.["swade-better-mounts"]?.redirectedShot) return null;
+  return message.flags?.["swade-better-called-shots"]?.shot
+    ?? message.significantRoll?.options?.["swade-better-called-shots"];
+}
+
 export function messageTargets(message, context) {
+  const shot = messageCalledShot(message);
+  if (shot?.tokenUuid) {
+    const target = foundry.utils.fromUuidSync(shot.tokenUuid);
+    return target ? [target] : [];
+  }
   const scene = game.scenes.get(message.speaker?.scene) ?? canvas.scene;
   const toolsTargets = message.flags?.["swade-tools"]?.usetarget;
   const saved = message.getFlag("swade", "targets");

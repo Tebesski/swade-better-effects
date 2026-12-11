@@ -1,9 +1,7 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {MODULE_ID, TEMPLATE} from "./constants.mjs";
-import {catalogFlags, rememberFlags} from "./flags.mjs";
-import {bindFlagSuggestions} from "../../swade-better-setting/scripts/flag-suggestions.mjs";
+import {rememberFlags} from "./flags.mjs";
 import {lingeringRollFlags, traitName, traitRequest, validateRequest} from "./request-data.mjs";
-import {normalizeFlag} from "./rules.mjs";
 import {makeContext, messageContext, setRollContext, traitAdjustment} from "./roll-context.mjs";
 import {isDamageFormula} from "./damage-formulas.mjs";
 import {opposedResult} from "./opposed-context.mjs";
@@ -98,8 +96,6 @@ class RollRequestComposer extends foundry.applications.api.HandlebarsApplication
       target.addEventListener("input", refresh);
       refresh();
     }
-    const flags = this.element.querySelector('[name="flags"]');
-    bindFlagSuggestions(flags, catalogFlags, {multiple: true, normalize: normalizeFlag});
     this.element.querySelector('[name="template"]').addEventListener("change", async event => {
       const entry = savedRollRequests().find(entry => entry.id === event.target.value);
       if (entry) this.load(entry); else this.reset();

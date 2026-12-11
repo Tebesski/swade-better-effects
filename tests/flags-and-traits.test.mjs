@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {automaticFlags, effectiveFlags, equipmentFlags, flagInputData, flagsAfterAncestryChange, flagsAfterEquipmentChange, hudActionFlag, itemGrantsFlags, rollCategoryFlags} from "../scripts/default-flags.mjs";
 import {normalizePattern, matchesFlag, testPredicate, resolveTrait, selectorForKey} from "../scripts/rules.mjs";
+import {actionNameFlag, withCalledShotFlags, withModifierFlags} from "../scripts/roll-flags.mjs";
 const item = (name, type, extra = {}) => ({documentName: "Item", name, type, system: {}, ...extra});
 const actor = items => ({documentName: "Actor", name: "Hero", type: "character", system: {details: {species: {name: "Elf"}}}, isWildcard: true, items});
 const predicate = {op: "flag", source: "actor", flag: "dodge"};
@@ -36,14 +37,14 @@ test("powers derive an Arcane flag that follows the field and respects manual ex
   assert.deepEqual(effectiveFlags(power), ["burst", "fire"]);
   assert.deepEqual(effectiveFlags(item("Burst", "edge", {system: {arcane: "Spellcasting"}})), ["burst"]);
 });
-test("each equipment state supplies exactly one flag to its item and none to its actor", () => {
+test("equipped items supply their state and name to their actor while stored and carried items do not", () => {
   const sword = item("Sword", "weapon", {system: {equipStatus: 4}});
   const hero = actor([sword]);
   for (const [state, flag] of ["stored","carried","off-hand","equipped","main-hand","two-hands"].entries()) {
     sword.system.equipStatus = state;
     assert.deepEqual(equipmentFlags(sword), [flag]);
     assert.deepEqual(effectiveFlags(sword), [flag,"sword"].sort());
-    assert.deepEqual(effectiveFlags(hero), ["elf"]);
+    assert.deepEqual(effectiveFlags(hero), state > 1 ? ["elf", flag, "sword"].sort() : ["elf"]);
   }
 });
 test("powers derive flags from the current comma-separated Trappings field", () => {
@@ -93,13 +94,13 @@ test("actors automatically receive ancestry and current Size without inheriting 
   assert.deepEqual(effectiveFlags(hero),["size1"]);
   assert.deepEqual(effectiveFlags({...hero, type: "vehicle", system: {size: 4}}), ["size4", "vehicle"]);
 });
-test("gear's own flags never transfer to its actor; explicit flag-granting effects respect equipped/carried", () => {
+test("gear flags require equipment while explicit effects can grant flags when carried", () => {
   const gear = item("Fire charm", "gear", {system: {equipStatus: 1, quantity: 1}, flags: {"swade-better-effects": {tags: ["fire"]}}});
   const hero = actor([gear]);
   assert.equal(itemGrantsFlags(gear), false);
-  assert.ok(!effectiveFlags(hero).includes("fire"));
+  assert.ok(effectiveFlags(hero).includes("fire") === false);
   gear.system.equipStatus = 2;
-  assert.ok(!effectiveFlags(hero).includes("fire"));
+  assert.ok(effectiveFlags(hero).includes("fire"));
   hero.effects=[{active:true,parent:gear,system:{changes:[{key:"sbe.modifyFlag",type:"add",value:"fire"}]}}];
   assert.ok(effectiveFlags(hero).includes("fire"));
   gear.system.equipStatus = 1;
@@ -109,6 +110,37 @@ test("gear's own flags never transfer to its actor; explicit flag-granting effec
   assert.ok(!effectiveFlags(hero).includes("fire"));
   gear.system.equipStatus = 3; gear.system.quantity = 0;
   assert.ok(!effectiveFlags(hero).includes("fire"));
+});
+
+test("equipped armour and shields inherit item flags without persisting flags on the actor", () => {
+  const tunic = item("Leather Tunic", "armor", {system: {equipStatus: 3},
+    flags: {"swade-better-effects": {tags: ["armor-arms", "armor-torso"]}}});
+  const shield = item("Buckler", "shield", {system: {equipStatus: 3}});
+  const hero = actor([tunic, shield]);
+  const flags = ["armor", "armor-arms", "armor-torso", "buckler", "elf", "equipped", "leather-tunic", "shield"];
+  assert.deepEqual(effectiveFlags(hero), flags);
+  assert.deepEqual(flagInputData(hero, flags), {tags: [], excludedTags: []});
+  tunic.system.equipStatus = 1;
+  shield.system.quantity = 0;
+  assert.deepEqual(effectiveFlags(hero), ["elf"]);
+});
+
+test("selected sub-actions, called shots, and active roll modifiers supply flags", () => {
+  const tool = item("Test Action", "action", {system: {actions: {additional: {abc: {name: "New Action 2"}}}}});
+  assert.equal(actionNameFlag(tool, {flavour: "New Action 2"}), "new-action-2");
+  assert.equal(actionNameFlag(tool, {action: "abc"}), "new-action-2");
+  assert.equal(actionNameFlag(tool, {flavour: "Unrelated label"}), "");
+  const draft = withModifierFlags({roll: ["running", "test-action"], calledShotId: "head"},
+    [{label: "Running", value: -2}, {label: "Removed Penalty", value: -2}]);
+  const final = withCalledShotFlags(withModifierFlags(draft, [
+    {label: "Removed Penalty", value: -2, ignore: true}, {label: "SWADE.Unfamiliar.4", value: -4},
+    {label: "Custom bonus", value: "1d6x", tags: ["ammo-bonus"]}, {label: "Aim", aim: true, value: 2},
+    {label: "SBE.FreeAttack", value: 0}
+  ]), {id: "head", name: "Tête"});
+  for (const flag of ["called-shot", "called-shot-head", "free-attack", "aiming", "unfamiliar-4", "running", "test-action", "custom-bonus", "ammo-bonus"]) {
+    assert.ok(final.roll.includes(flag), flag);
+  }
+  assert.ok(!final.roll.includes("removed-penalty"));
 });
 test("manual deletions of generated ancestry and item names survive repeated reads and reload", () => {
   const hero=actor([]);hero.flags={"swade-better-effects":flagInputData(hero,[])};
