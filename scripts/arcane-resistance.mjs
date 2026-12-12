@@ -38,9 +38,13 @@ function hostilePower(context, token, actor) {
 }
 
 function protection(context, token, actor) {
-  const effect = actor?.effects?.find(effect => effect.active && effect.flags?.[powers]?.arcaneProtection === 4)
-    ?? actor?.effects?.find(effect => effect.active && effect.flags?.[powers]?.arcaneProtection === 2);
-  return effect && hostilePower(context, token, actor) ? effect : null;
+  if (!hostilePower(context, token, actor)) return null;
+  let strongest;
+  for (const effect of actor?.effects ?? []) {
+    const value = effect.flags?.[powers]?.arcaneProtection;
+    if (effect.active && Number.isFinite(value) && value > (strongest?.flags[powers].arcaneProtection ?? 0)) strongest = effect;
+  }
+  return strongest;
 }
 
 function casting(context) {

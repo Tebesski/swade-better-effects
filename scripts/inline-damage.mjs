@@ -301,12 +301,13 @@ async function performRoll(message, targetUuid, allTargets, damageAction, recipi
   const roll = await item.rollDamage({...options, betterCombatAttack: attack, suppressChat: false, sbeInlineTargetUuid: targetUuid,
     betterCombatRaise: raise && !called, betterCombatAttackId: attack?.id ?? message.id,
     ...(called && {"swade-better-called-shots": {...called, raisedAttack: raise}}),
-    ap: variant?.ap, isHeavyWeapon: variant?.isHeavyWeapon, sbsTargetingAction: action,
-    effectFlags: (rollFlagsAtTarget(messageContext(message), targetUuid) ?? []).filter(flag => !/^(?:trait|skill|attribute|success|fail|critical-failure|raise-\d+)$/.test(flag))});
+    ap: options.ap ?? variant?.ap, isHeavyWeapon: options.isHeavyWeapon ?? variant?.isHeavyWeapon, sbsTargetingAction: action,
+    effectFlags: [...(options.effectFlags ?? []), ...(rollFlagsAtTarget(messageContext(message), targetUuid) ?? [])
+      .filter(flag => !/^(?:trait|skill|attribute|success|fail|critical-failure|raise-\d+)$/.test(flag))]});
   if (!roll) return;
   if (!combat()) {
-    roll.ap = Number(variant?.ap ?? item.system.ap ?? 0) + (item.actor.system.stats?.globalMods?.ap ?? []).reduce((sum, mod) => sum + Number(mod.value), 0);
-    roll.isHeavyWeapon = !!(variant?.isHeavyWeapon || item.system.isHeavyWeapon);
+    roll.ap = Number(options.ap ?? variant?.ap ?? item.system.ap ?? 0) + (item.actor.system.stats?.globalMods?.ap ?? []).reduce((sum, mod) => sum + Number(mod.value), 0);
+    roll.isHeavyWeapon = !!(options.isHeavyWeapon || variant?.isHeavyWeapon || item.system.isHeavyWeapon);
   }
   const context = structuredClone(messageContext({significantRoll: roll, getFlag: () => undefined}));
   context.betterCombatAttackId = attack?.id ?? message.id;
