@@ -430,6 +430,8 @@
       "Searchattributesandskills_ec09809f7b": "Search attributes and skills",
       "Searchtraits_1b6d67400b": "Search traits",
       "OpposedrollTN_f4c9cc5cbb": "Opposed roll · TN",
+      "DamageCardResistanceUnavailable": "Use the original trait roll card for opposed rolls and Shake Off.",
+      "TemplateOppositionUnavailable": "The opposed roll or its linked casting result is unavailable for this target.",
       "Attributes_4b0ed88f7d": "Attributes",
       "Skills_66d0f523a3": "Skills",
       "Nomatchingtraits_8251b46bf6": "No matching traits.",

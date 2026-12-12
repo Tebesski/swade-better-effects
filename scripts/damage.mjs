@@ -6,6 +6,7 @@ import {calculateWounds, matchingDamageRules, normalizeFlags, resolveDamage} fro
 import {damageAP, damageIsHeavyWeapon, damageRoll, isDamageMessage, isTraitMessage, messageContext} from "./roll-context.mjs";
 import {renderChatFlags} from "./chat-flags.mjs";
 import {renderOpposedRoll} from "./opposed.mjs";
+import {templateOppositionRequests} from "./template-opposition.mjs";
 import {damageRulesForTarget} from "./damage-formulas.mjs";
 import {damageApplied, hasDamageApplications} from "./applications.mjs";
 import {inlineDamageMessage, lingeringDamageMessage, inlineDamageDefense, recordDamageResolution, damageResolution, resolutionKey, templateDamageRecords} from "./inline-damage.mjs";
@@ -321,7 +322,7 @@ export function renderDamageMessage(message, html) {
     if (saved?.rollType === "other" && saved.roll?.length && !html.querySelector(".sbe-chat-roll-flags")) {
       renderChatFlags(message, html, messageContext(message));
     }
-    if (templateDamageRecords(message).length) renderOpposedRoll(message, html, messageContext(message));
+    if (templateDamageRecords(message).length || templateOppositionRequests(message).length) renderOpposedRoll(message, html, messageContext(message));
     return;
   }
   if (html.dataset.sbeDamageBound) return;

@@ -2,12 +2,13 @@ import {t as sbsI18n} from "./i18n.mjs";
 import {MODULE_ID, TEMPLATE} from "./constants.mjs";
 import {messageCalledShot, messageTargets, refreshMountedChatMessage} from "./chat-flags.mjs";
 import {wrapMethod} from "./effects.mjs";
-import {damageRoll, isDamageMessage, messageContext, messageSources, setRollContext, snapshotRollNotes, storedRollContext} from "./roll-context.mjs";
+import {damageRoll, isDamageMessage, isTraitMessage, messageContext, messageSources, setRollContext, snapshotRollNotes, storedRollContext} from "./roll-context.mjs";
 import {opposedResult} from "./opposed-context.mjs";
 import {normalizeFlags} from "./rules.mjs";
 import {usesTargetRows, shakeOffAction} from "../../swade-better-setting/scripts/chat-target-data.mjs";
 import {damageSource, damageResolution, inlineAttackOutcome, inlineDamageActions, inlineDamageMessage, registerInlineDamage, revertDamageResolution, rollInlineDamage, templateDamageRecords, unlockDamageResolution} from "./inline-damage.mjs";
 import {resolveMessageDamage, refreshInlineDamageResolvers} from "./damage.mjs";
+import {templateOpposition, templateOppositionRequests} from "./template-opposition.mjs";
 
 const choosers = new Map();
 const RESULT_QUERY = `${MODULE_ID}.targetResult`;
@@ -49,8 +50,10 @@ async function damageMenu(event, entries) {
 
 async function saveTargetResult({messageId, targetUuid, result}, {user}) {
   const message = game.messages.get(messageId), token = foundry.utils.fromUuidSync(targetUuid);
-  if (!message || !token?.actor?.testUserPermission(user, "OWNER") || !messageTargets(message, messageContext(message)).some(t => t.uuid === targetUuid)) throw new Error(sbsI18n("swade-better-effects.UI.Youcannotupdatethistargets_86e86126ca"));
+  if (!message || !token?.actor?.testUserPermission(user, "OWNER") || !responseTargets(message).has(targetUuid)) throw new Error(sbsI18n("swade-better-effects.UI.Youcannotupdatethistargets_86e86126ca"));
   if (!user.isGM && (message.blind || message.whisper.length && !message.whisper.includes(user.id) && message.author.id !== user.id)) throw new Error(sbsI18n("swade-better-effects.UI.Thisrollisprivate_3e88e26503"));
+  if (requiresExplicitOpposition(message) && (result.mode !== "opposed" || !oppositionSource(message, targetUuid, user)))
+    throw new Error(sbsI18n("swade-better-effects.UI.DamageCardResistanceUnavailable"));
   if (!Number.isFinite(result.total) || !["opposed", "shakeOff"].includes(result.mode)) throw new Error(sbsI18n("swade-better-effects.UI.Invalidtargetrollresult_65e80e749d"));
   const key = `${messageId}:${token.actor.uuid}`;
   const task = (saving.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
@@ -95,26 +98,54 @@ export function opposedTN(message) {
   return Number.isFinite(total) && Number.isFinite(adjustment) ? total + adjustment : null;
 }
 
+function requiresExplicitOpposition(message) {
+  return isDamageMessage(message) || !damageRoll(message) && templateOppositionRequests(message).length > 0;
+}
+
+export function castingTraitOpposition(source) {
+  if (!source || !isTraitMessage(source) || isDamageMessage(source)) return null;
+  const targetNumber = opposedTN(source);
+  return targetNumber === null ? null : {source, targetNumber};
+}
+
+function oppositionSource(message, targetUuid, user = game.user) {
+  if (!requiresExplicitOpposition(message)) return {source: message, targetNumber: opposedTN(message)};
+  return templateOpposition(message, targetUuid, user, id => castingTraitOpposition(game.messages.get(id)));
+}
+
+function responseTargets(message) {
+  const targets = new Map(messageTargets(message, messageContext(message)).map(token => [token.uuid, token]));
+  for (const record of templateDamageRecords(message)) for (const uuid of record.context.targetUuids) {
+    if (!targets.has(uuid)) {
+      const token = foundry.utils.fromUuidSync(uuid);
+      if (token) targets.set(uuid, token);
+    }
+  }
+  return targets;
+}
+
 function ownedTargets(message) {
-  return messageTargets(message, messageContext(message)).filter(token => token.actor?.isOwner);
+  return [...responseTargets(message).values()].filter(token => token.actor?.isOwner && (!token.hidden || game.user.isGM || token.isOwner));
 }
 
-function checkMessage(message) {
+function checkMessage(message, {opposed = false} = {}) {
   if (!message || message.visible === false || message.isContentVisible === false || game.messages.get(message.id) !== message) throw new Error(sbsI18n("swade-better-effects.UI.Theoriginalrollisnolonger_653ea0c74b"));
-  if (isDamageMessage(message)) throw new Error(sbsI18n("swade-better-effects.UI.Damagerollscannotbeopposed_7f7ee2769f"));
-  if (opposedTN(message) === null) throw new Error(sbsI18n("swade-better-effects.UI.Thismessagehasnocompletedroll_9d8f362b7d"));
+  if (requiresExplicitOpposition(message)) {
+    if (!opposed || !templateOppositionRequests(message).length)
+      throw new Error(sbsI18n("swade-better-effects.UI.DamageCardResistanceUnavailable"));
+  } else if (opposedTN(message) === null) throw new Error(sbsI18n("swade-better-effects.UI.Thismessagehasnocompletedroll_9d8f362b7d"));
 }
 
-function oppositionData(message, defender) {
-  const context = messageContext(message), {actor} = messageSources(message);
-  return {messageUuid: message.uuid, targetNumber: opposedTN(message), flags: normalizeFlags(context.roll),
+function oppositionData(message, defender, {source = message, targetNumber = opposedTN(message)} = {}) {
+  const context = messageContext(source), {actor} = messageSources(source);
+  return {messageUuid: message.uuid, targetNumber, flags: normalizeFlags(context.roll),
     actorUuid: context.actorUuid ?? actor?.uuid ?? null, tokenUuid: context.tokenUuid ?? null,
     defenderUuid: defender.uuid, whisper: [...message.whisper], blind: !!message.blind};
 }
 
 export async function openOpposedRoll(message, {targetUuid} = {}) {
-  checkMessage(message);
-  const targets = ownedTargets(message).filter(token => !targetUuid || token.uuid === targetUuid);
+  checkMessage(message, {opposed: true});
+  const targets = opposedTargets(message, targetUuid);
   if (!targets.length) throw new Error(sbsI18n("swade-better-effects.UI.Youneedownershipofatarget_47268d7a99"));
   const chooserKey = `${message.uuid}:${targetUuid ?? "all"}`;
   const existing = choosers.get(chooserKey);
@@ -122,6 +153,10 @@ export async function openOpposedRoll(message, {targetUuid} = {}) {
   const app = new OpposedRollChooser(message, targets, targetUuid, chooserKey);
   choosers.set(chooserKey, app);
   await app.render({force: true}); return app;
+}
+
+function opposedTargets(message, targetUuid) {
+  return ownedTargets(message).filter(token => (!targetUuid || token.uuid === targetUuid) && oppositionSource(message, token.uuid));
 }
 
 class OpposedRollChooser extends foundry.applications.api.HandlebarsApplicationMixin(foundry.applications.api.ApplicationV2) {
@@ -132,7 +167,7 @@ class OpposedRollChooser extends foundry.applications.api.HandlebarsApplicationM
     }}};
   static PARTS = {choices: {template: `${TEMPLATE}/opposed-chooser.hbs`}};
   async _prepareContext() {
-    const targets = ownedTargets(this.message).filter(token => !this.fixedTarget || token.uuid === this.fixedTarget);
+    const targets = opposedTargets(this.message, this.fixedTarget);
     if (!targets.some(token => token.uuid === this.targetUuid)) this.targetUuid = targets[0]?.uuid;
     const token = targets.find(token => token.uuid === this.targetUuid), actor = token?.actor;
     const die = data => `d${data?.sides ?? 4}${data?.modifier ? Number(data.modifier) > 0 ? ` +${data.modifier}` : ` ${data.modifier}` : ""}`;
@@ -141,7 +176,8 @@ class OpposedRollChooser extends foundry.applications.api.HandlebarsApplicationM
     const skills = ["character", "npc"].includes(actor?.type) ? actor.items.filter(item => item.type === "skill")
       .map(item => ({key: item.id, name: item.name, die: die(item.system.die)})).sort((a,b) => a.name.localeCompare(b.name)) : [];
     return {rootId: this.id, targets: targets.map(target => ({uuid: target.uuid, name: target.name})), multiple: targets.length > 1,
-      selected: this.targetUuid, name: token?.name ?? sbsI18n("swade-better-effects.UI.Targetunavailable_06c6e81f76"), tn: opposedTN(this.message), attributes, skills, query: this.query};
+      selected: this.targetUuid, name: token?.name ?? sbsI18n("swade-better-effects.UI.Targetunavailable_06c6e81f76"),
+      tn: oppositionSource(this.message, token?.uuid)?.targetNumber, attributes, skills, query: this.query};
   }
   async _onRender(context, options) {
     await super._onRender(context, options);
@@ -165,13 +201,15 @@ class OpposedRollChooser extends foundry.applications.api.HandlebarsApplicationM
 }
 
 export async function rollTargetOpposition(message, targetUuid, kind, key, payBenny = false) {
-  checkMessage(message);
+  checkMessage(message, {opposed: true});
   const token = ownedTargets(message).find(target => target.uuid === targetUuid);
   if (!token) throw new Error(sbsI18n("swade-better-effects.UI.Younolongerownthistarget_920bd490d1"));
+  const opposition = oppositionSource(message, token.uuid);
+  if (!opposition) throw new Error(sbsI18n("swade-better-effects.UI.TemplateOppositionUnavailable"));
   const actor = token.actor, skill = kind === "skill" ? actor.items.get(key) : null;
   if (kind === "skill" ? skill?.type !== "skill" : kind !== "attribute" || !actor.system.attributes?.[key]?.die) throw new Error(sbsI18n("swade-better-effects.UI.Thistraitisnolongeravailable_7ce5a73b4b"));
   const name = skill?.name ?? game.i18n.localize(CONFIG.SWADE.attributes[key].long);
-  const sbeOpposition = {...oppositionData(message, token), inline: true, payBenny, trait: {kind, key, name}};
+  const sbeOpposition = {...oppositionData(message, token, opposition), inline: true, payBenny, trait: {kind, key, name}};
   const options = {sbeOpposition, sbsResistance: true, title: sbsI18n("swade-better-effects.UI.opposedrollTN_76a1ff5147", {p0: (name), p1: (sbeOpposition.targetNumber)}),
     flavour: `${foundry.utils.escapeHTML(name)} — opposed roll (TN ${sbeOpposition.targetNumber})`};
   return kind === "skill" ? actor.rollSkill(key, options) : actor.rollAttribute(key, options);
@@ -215,10 +253,14 @@ function targetRows(message, context, {damageCard, damageActions, records, targe
     saved.push(record);
     damageByTarget.set(uuid, saved);
   }
-  const hasShakeOffAction = !!shakeOffAction((sourceItem(message, context) ?? item)?.system.actions?.additional);
   const called = messageCalledShot(message);
+  const sourceTN = opposedTN(message);
+  const explicit = requiresExplicitOpposition(message);
   for (const token of byUuid.values()) {
     if (!token?.actor || (token.hidden && !game.user.isGM && !token.isOwner)) continue;
+    const requested = explicit && oppositionSource(message, token.uuid);
+    if (explicit && !damageCard && !requested) continue;
+    const responseModes = explicit ? (requested ? ["opposed"] : []) : sourceTN === null ? [] : ["opposed", "shakeOff"];
     const row = document.createElement("details"); row.className = "sbe-target-row";
     row.dataset.tokenUuid = token.uuid;
     const heading = document.createElement("summary"); heading.className = "sbe-target-heading";
@@ -249,9 +291,8 @@ function targetRows(message, context, {damageCard, damageActions, records, targe
       a.addEventListener("keydown", event => { if (["Enter", " "].includes(event.key)) void run(event); });
       controls.append(a); return a;
     };
-    for (const mode of ["opposed", "shakeOff"]) {
+    for (const mode of responseModes) {
       const saved = message.getFlag(MODULE_ID, `targetResults.${token.id}.${mode}`);
-      const hasAction = mode === "opposed" || hasShakeOffAction;
       const label = mode === "opposed" ? sbsI18n("swade-better-effects.UI.OpposedRoll_e6332e73de") : sbsI18n("swade-better-effects.UI.ShakeOffShiftclickStrongShake_cb6d71c3bd");
       const rerun = async event => {
         if (saved) {
@@ -262,12 +303,12 @@ function targetRows(message, context, {damageCard, damageActions, records, targe
         }
         return mode === "opposed" ? openOpposedRoll(message, {targetUuid: token.uuid}) : rollTargetShakeOff(message, token.uuid, event.type === "contextmenu" || event.shiftKey);
       };
-      const control = button(mode === "opposed" ? "opposed-roll" : "shake-off", mode === "opposed" ? "fa-solid fa-dice" : "fa-solid fa-person-running", label, rerun, damageCard || !token.actor.isOwner || !hasAction,
+      const control = button(mode === "opposed" ? "opposed-roll" : "shake-off", mode === "opposed" ? "fa-solid fa-dice" : "fa-solid fa-person-running", label, rerun, !token.actor.isOwner,
         mode === "opposed" ? undefined : {run: rerun});
       const box = document.createElement("span"); box.className = "sbe-target-roll-box";
       control.before(box); box.append(control);
       if (!saved) continue;
-      const tn = mode === "opposed" ? opposedTN(message) : saved.targetNumber;
+      const tn = mode === "opposed" && !explicit ? sourceTN : saved.targetNumber;
       const outcome = opposedResult(saved.total, tn, saved.criticalFailure);
       const badge = document.createElement("span");
       box.dataset.rollOutcome = outcome.outcome === "Success" ? outcome.raises ? "raise" : "success" : "failure";
@@ -390,6 +431,7 @@ export function managesAttackRows(message, context = messageContext(message), {
   records = templateDamageRecords(message), damageCard = isDamageMessage(message),
   targets = messageTargets(message, context), item = damageSource(message, context)
 } = {}) {
+  if (templateOppositionRequests(message).length && (damageCard || !damageRoll(message))) return targets.some(token => token.actor);
   if (messageCalledShot(message)?.kind === "item") return false;
   if (records.length) return true;
   return !!(usesTargetRows({item: sourceItem(message, context) ?? item, context, damage: damageCard})

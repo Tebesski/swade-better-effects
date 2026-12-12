@@ -10,7 +10,7 @@ import {applyAutomaticDamage, openDamageRequest, prepareDamage, renderDamageMess
 import {initializeSwadeTools} from "./swade-tools.mjs";
 import {installMapDialog} from "./map.mjs";
 import {installEffectSuppression} from "./suppression.mjs";
-import {installOpposedRolls, managesAttackRows, openOpposedRoll} from "./opposed.mjs";
+import {castingTraitOpposition, installOpposedRolls, managesAttackRows, openOpposedRoll} from "./opposed.mjs";
 import {automaticDamageCardUpdates, inlineDamageMessage, recordDamageResolution, rollInlineDamage, saveTemplateDamage} from "./inline-damage.mjs";
 import {snapshotDamageFormulas} from "./damage-formulas.mjs";
 import {buildRollRequest, configureRollRequest, generateRollRequest, installRollRequests, openBoundRollRequest, openRollRequest, postApplicationRequest, renderRollRequest, rollRequestedTrait} from "./requests.mjs";
@@ -94,7 +94,7 @@ Hooks.once("setup", async () => {
   });
   game.modules.get(MODULE_ID).api = Object.freeze({normalizeFlag, normalizeFlags, testPredicate, resolveDamage, collectRules, prepareDamage,
     openAegis, editEffectSource, applyEffectTemplate, applyToSelected, resolveMessageDamage, tagRoll, getFlags: documentFlags, catalogFlags, getRollContext: messageContext, resolveTrait, traitAdjustment,
-    openFlagLibrary: () => new FlagLibrary().render({force: true}), openOpposedRoll, managesAttackRows, openRollRequest, openBoundRollRequest, openRollRequestLibrary, rollRequestedTrait,
+    openFlagLibrary: () => new FlagLibrary().render({force: true}), openOpposedRoll, castingTraitOpposition, managesAttackRows, openRollRequest, openBoundRollRequest, openRollRequestLibrary, rollRequestedTrait,
     buildRollRequest, configureRollRequest, generateRollRequest, postApplicationRequest, makeRollContext: makeContext, powerRollModifier, setPowerPreparation, effectCatalog, pickEffect,
     saveTemplateDamage, inlineDamageMessage, rollInlineDamage, openCombatAbilities, snapshotItemApplications, runDefensiveApplications, activeVisorTint,
     filterSuppressedModifiers, applyAutomaticDamage, automaticDamageCardUpdates, recordDamageResolution, snapshotDamageFormulas, renderChatFlags});
