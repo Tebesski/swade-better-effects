@@ -63,6 +63,7 @@ function collectActorChanges(actor, item, flags, result) {
     const effects = new Set(actor.allApplicableEffects());
     for (const effect of item?.effects ?? []) if (!effect.transfer) effects.add(effect);
     collectChanges(effects, () => flags ??= documentFlags(actor), result);
+    if (result.rules?.length) globalThis.Hooks?.callAll?.("swadeBetterEffectsCollectActorRules",actor,item,result.rules);
     return result;
   });
 }
