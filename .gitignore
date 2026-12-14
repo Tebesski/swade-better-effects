@@ -2,3 +2,5 @@ node_modules/
 coverage/
 test-results/
 *.log
+packs/**/LOCK
+packs/**/LOG*

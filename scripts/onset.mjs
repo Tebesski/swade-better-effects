@@ -18,7 +18,9 @@ function markerSource(effect, config, value) {
     description: `<p>${game.i18n.format("SBE.OnsetDescription", {effect: "@EffectOnset[]"})}</p>`,
     start: CONFIG.ActiveEffect.documentClass.getEffectStart(),
     duration: {value, units, expiry: units === "rounds" ? "roundStart" : null},
-    flags: {[MODULE_ID]: {pendingOnset: {name, reference, effects: [source]}}}
+    flags: {[MODULE_ID]: {pendingOnset: {name, reference, effects: [source]},
+      grantedItemSource: source.flags[MODULE_ID].grantedItemSource,
+      grantedBy: source.flags[MODULE_ID].grantedBy}}
   };
   setEffectVisibility(marker, config.visibility ?? effectDisplayMode(source),
     config.hideFromPlayers === true || hiddenFromPlayers(source));
@@ -176,10 +178,11 @@ export function registerOnsets() {
   Hooks.on("deleteItem", item => {
     for (const effect of item.effects) worldOnsets.delete(effect);
   });
-  Hooks.on("deleteActiveEffect", (effect, _options, userId) => {
+  Hooks.on("deleteActiveEffect", (effect, options, userId) => {
     const pending = pendingOnset(effect);
     if (!pending) return;
     worldOnsets.delete(effect);
+    if (options.sbeItemGrant) return;
     const executor = game.users.activeGM?.id ?? userId;
     if (game.user.id !== executor || !effect.parent?.persisted || !effect.parent.isOwner
       || effect.disabled || !onsetElapsed(effect)) return;

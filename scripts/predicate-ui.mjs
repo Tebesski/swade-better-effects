@@ -9,7 +9,7 @@ const element = (tag, text, className) => {
   return el;
 };
 
-export function mountPredicate(container, predicate, onChange = () => {}) {
+export function mountPredicate(container, predicate, onChange = () => {}, {ownerOnly = false} = {}) {
   const replace = (node, data) => { for (const key of Object.keys(node)) delete node[key]; Object.assign(node, data); };
   // Keep a group at the root, including when editing an older single-condition effect.
   // The Add condition control must remain available after selecting IF or IF NOT.
@@ -39,6 +39,7 @@ export function mountPredicate(container, predicate, onChange = () => {}) {
     if (flagNode) {
       const source = element("select"); source.setAttribute("aria-label", sbsI18n("swade-better-effects.UI.Flagsource_32c42ff534"));
       for (const [value, label] of Object.entries(SOURCES)) {
+        if (ownerOnly && value !== "actor" && flagNode.source !== value) continue;
         const option = element("option", label); option.value = value; option.selected = flagNode.source === value; source.append(option);
       }
       source.addEventListener("change", event => { event.stopPropagation(); flagNode.source = source.value; onChange(); });
@@ -62,7 +63,7 @@ export function mountPredicate(container, predicate, onChange = () => {}) {
         const actions = element("div", "", "sbe-condition-actions");
         const add = element("button", sbsI18n("swade-better-effects.UI.Addcondition_60a0d83510")); add.type = "button";
         add.dataset.conditionAction = "add-condition";
-        add.addEventListener("click", event => { event.stopPropagation(); node.children.push({op: "flag", source: "roll", flag: ""}); onChange(); draw(); });
+        add.addEventListener("click", event => { event.stopPropagation(); node.children.push({op: "flag", source: ownerOnly ? "actor" : "roll", flag: ""}); onChange(); draw(); });
         const group = element("button", sbsI18n("swade-better-effects.UI.Addgroup_94901258ed")); group.type = "button"; group.dataset.conditionAction = "add-group";
         group.addEventListener("click", event => { event.stopPropagation(); node.children.push({op: "all", children: []}); onChange(); draw(); });
         actions.append(add, group); root.append(actions);

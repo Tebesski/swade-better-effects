@@ -1,7 +1,7 @@
 import {t as sbsI18n} from "./i18n.mjs";
 export const TARGET_ROLL_PREFIX = "sbe.targetRoll.";
 import {MODIFY_FLAG_KEY} from "./flag-changes.mjs";
-import {ADD_ITEM_KEY, APPLICATION_KEY, DEFENSES, LIGHT_KEY, MAP_KEY, RESTRICT_KEY, SENSE_KEY, SUPPRESS_KEY} from "./constants.mjs";
+import {ADD_ITEM_KEY, APPLICATION_KEY, CHAT_MESSAGE_KEY, DEFENSES, LIGHT_KEY, MAP_KEY, RESTRICT_KEY, SENSE_KEY, SUPPRESS_KEY} from "./constants.mjs";
 export const globalKind = key => key.startsWith(TARGET_ROLL_PREFIX) ? key.slice(TARGET_ROLL_PREFIX.length)
   : key.startsWith("system.stats.globalMods.") ? key.slice("system.stats.globalMods.".length) : null;
 
@@ -37,6 +37,7 @@ export function changeGroups(context) {
     group("light", sbsI18n("swade-better-effects.Light.Label"), [{key: LIGHT_KEY, label: sbsI18n("swade-better-effects.Light.Label")}]),
     group("sense", sbsI18n("swade-better-effects.Sense.Label"), [{key: SENSE_KEY, label: sbsI18n("swade-better-effects.Sense.Label")}]),
     group("add-item", sbsI18n("swade-better-effects.UI.AddItem_054bcbbe57"), [{key: ADD_ITEM_KEY, label: sbsI18n("swade-better-effects.UI.AddItem_054bcbbe57")}]),
+    group("chat", sbsI18n("SBE.ChatBehaviour.Name"), [{key: CHAT_MESSAGE_KEY, label: sbsI18n("SBE.ChatBehaviour.Name")}]),
     group("application", sbsI18n("swade-better-effects.UI.Application_e7ad522ea3"), [{key: APPLICATION_KEY, label: sbsI18n("swade-better-effects.UI.Application_e7ad522ea3")}])
   ];
   return {global, other, better, all: [...global, ...other, ...better]};

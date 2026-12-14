@@ -3,6 +3,7 @@ export const MODULE_ID = "swade-better-effects";
 export const MAP_KEY = "sbe.map";
 export const ADD_ITEM_KEY = "sbe.addItem";
 export const APPLICATION_KEY = "sbe.application";
+export const CHAT_MESSAGE_KEY = "sbe.chatMessage";
 export const SUPPRESS_KEY = "sbe.suppress";
 export const RESTRICT_KEY = "sbe.restrict";
 export const LIGHT_KEY = "token.light";

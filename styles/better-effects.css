@@ -110,9 +110,11 @@
 .sbe-aegis :is(.sbe-preview-visibility, .sbe-onset-visibility) > select { flex: 0 1 165px; width: 165px; }
 .sbe-aegis :is(.sbe-preview-visibility, .sbe-onset-visibility) > label { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; white-space: nowrap; font-size: 14px; }
 .sbe-aegis *, .sbe-aegis *::before, .sbe-aegis *::after, .sbe-aegis details::details-content { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
-.sbe-aegis .effect-basics { grid-template-columns: 56px minmax(190px, .9fr) minmax(220px, 1.1fr); grid-template-areas: "icon name name" "icon flags flags" "icon turns behavior" ". onset onset" ". lingering lingering"; padding: 0; gap: 6px 10px; align-items: center; }
-.sbe-aegis .effect-basics.sbe-passive-basics { grid-template-areas: "icon name name" "icon flags flags" ". lingering lingering"; }
+.sbe-aegis .effect-basics { grid-template-columns: 56px max-content minmax(0, 1fr); grid-template-areas: "icon name name" "icon flags flags" "icon turns behavior" ". onset onset" ". levels levels"; padding: 0; gap: 6px 10px; align-items: center; }
+.sbe-aegis .effect-basics.sbe-passive-basics { grid-template-areas: "icon name name" "icon flags flags" ". levels lingering"; }
 .sbe-aegis .sbe-lingering-button { grid-area: lingering; justify-self: start; }
+.sbe-aegis .behavior .sbe-lingering-button { flex: 0 0 auto; white-space: nowrap; }
+.sbe-aegis .sbe-levels { grid-area: levels; }
 .sbe-aegis .presets .sbe-change-search { margin-bottom: 8px !important; width: 100%; }
 .sbe-aegis .presets [hidden], .sbe-lingering-dialog [hidden] { display: none !important; }
 .sbe-lingering-options { display: grid; gap: 8px; }
@@ -141,12 +143,12 @@
 .sbe-lingering-result summary { cursor: var(--cursor-pointer, pointer); }
 .sbe-lingering-result .dice-tooltip { display: block; }
 .sbe-aegis .sbe-effect-flags { grid-area: flags; }
-.sbe-aegis .turns select { flex: 0 0 96px; width: 96px; }
-.sbe-aegis .turns input { width: 50px; }
 .sbe-aegis .sbe-onset { grid-area: onset; }
-.sbe-aegis .sbe-onset .form-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.sbe-aegis .sbe-onset input[type="number"] { flex: 0 1 50px; width: 50px; }
-.sbe-aegis .sbe-onset select[name="sbe.onset.units"] { flex: 0 1 96px; width: 96px; }
+.sbe-aegis :is(.turns, .sbe-onset, .sbe-levels) .form-fields, .sbe-aegis .behavior .form-fields { display: flex; align-items: center; gap: 6px; }
+.sbe-aegis .sbe-onset .form-fields { flex-wrap: wrap; }
+.sbe-aegis :is(.turns, .sbe-onset, .sbe-levels) input[type="number"] { flex: 0 0 62px; width: 62px; }
+.sbe-aegis :is(.turns, .sbe-onset) .form-fields > select { flex: 0 0 96px; width: 96px; }
+.sbe-aegis .effect-basics :is(.turns, .sbe-onset, .sbe-levels) > label { min-width: 8ch; }
 .active-effect-config .sheet-header:has(> .sbe-tags-field) { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px 16px; }
 .active-effect-config .sheet-header > img { grid-row: 1 / 3; }
 .active-effect-config .sheet-header > .sbe-tags-field { grid-column: 2; margin: 0; }
@@ -160,6 +162,13 @@
 .sbe-aegis .form-footer { padding: 0; }
 .sbe-aegis .form-footer button { width: 100%; }
 .sbe-aegis .change { grid-template-columns: minmax(0, 1.7fr) minmax(75px, .8fr) minmax(45px, .5fr) 20px; gap: 5px; padding: 5px 0; }
+.sbe-aegis .changes-list > .change:last-child { border-bottom: 0; }
+.sbe-effect-icon { position: relative; display: inline-block; flex: 0 0 auto; }
+.sbe-effect-icon > img { display: block; }
+.sbe-effect-badges { position: absolute; inset: 0; pointer-events: none; }
+.sbe-level-badge, .sbe-source-badge { position: absolute; z-index: 2; padding: 1px 3px; border-radius: 3px; background: #151515e6; color: white; line-height: 1; }
+.sbe-level-badge { left: 0; bottom: 0; font: bold 12px/1 Signika, sans-serif; }
+.sbe-source-badge { right: 0; bottom: 0; font-size: 10px; pointer-events: auto; }
 .sbe-aegis .sbe-flag-change { grid-template-columns: minmax(95px, .8fr) 112px minmax(110px, 1.2fr) 44px; }
 .sbe-aegis .changes:has(.sbe-flag-change):not(:has(.sbe-change:not(.sbe-flag-change))) .change.header { grid-template-columns: minmax(95px, .8fr) 112px minmax(110px, 1.2fr) 44px; }
 .sbe-aegis .sbe-flag-change .change-controls { gap: 4px; }

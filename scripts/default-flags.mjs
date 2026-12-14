@@ -2,6 +2,7 @@ import {normalizeFlag, normalizeFlags} from "./rules.mjs";
 import {applyFlagChanges, suppressionMatcher, suppressesFlag} from "./flag-changes.mjs";
 import {ATTACK_RANGE_FLAGS} from "./attack-range.mjs";
 import {attackPenaltyFlags} from "./attack-penalties.mjs";
+import {effectLevelFlag} from "./effect-levels.mjs";
 
 export const EQUIPMENT_FLAGS = ["stored", "carried", "equipped", "off-hand", "main-hand", "two-hands"];
 const LIGHT_FLAGS = ["bright-light", "dim-light", "dark-light", "pitch-dark-light"];
@@ -17,7 +18,7 @@ const NATIVE_MODIFIER_FLAGS = {
 };
 const JOKER_RANKS = {96: "green-joker", 97: "blue-joker", 98: "black-joker", 99: "red-joker"};
 export const STANDARD_FLAGS = ["wounds", "fatigue", "distracted", "encumbered", "conviction", "joker", "attack", "damage", "trait", "opposed", "support", "test", "success", "fail", "critical-failure", "raise-1", "power-preparation", "power-maintain", "attribute", "skill", "power", "weapon", "melee", "ranged", "gear", "armor", "shield", "consumable", "edge", "hindrance", "ability", "ancestry", "wildcard", "extra", "agility", "smarts", "spirit", "strength", "vigor", ...EQUIPMENT_FLAGS,
-  "vehicle", "free-attack", "called-shot", "called-shot-head", ...Object.values(NATIVE_MODIFIER_FLAGS),
+  "vehicle", "free-attack", "called-shot", "called-shot-head", "wounded-1", "wounded-2", "wounded-3", ...Object.values(NATIVE_MODIFIER_FLAGS),
   ...ATTACK_RANGE_FLAGS, "range-penalty", "recoil", ...LIGHT_FLAGS, ...LIGHT_FLAGS.slice(1).map(flag => `${flag}-penalty`),
   ...["light", "medium", "heavy", "near-total"].flatMap(level => [`${level}-cover`, `${level}-cover-penalty`]),
   "shake-off", "opposed-roll", "card-face", "card-number", "card-joker", ...[...CARD_RANKS, ...Object.values(JOKER_RANKS)].map(rank => `card-${rank}`)];
@@ -57,7 +58,7 @@ function actionCardFlags(actor, token) {
 }
 
 export function automaticFlags(doc, token) {
-  if (doc?.documentName === "ActiveEffect") return normalizeFlags([normalizeFlag(doc.name)]);
+  if (doc?.documentName === "ActiveEffect") return normalizeFlags([normalizeFlag(doc.name), effectLevelFlag(doc)]);
   if (doc?.documentName === "Item") {
     const flags = [normalizeFlag(doc.name), ...equipmentFlags(doc)];
     if (doc.type === "shield") flags.push("shield");
@@ -76,7 +77,14 @@ export function automaticFlags(doc, token) {
   if (doc?.documentName !== "Actor") return [];
   const vehicle = doc.type === "vehicle";
   const size = vehicle ? doc.system?.size : doc.system?.stats?.size;
-  return normalizeFlags([vehicle ? "vehicle" : "", ancestryFlag(doc), Number.isInteger(size) ? `size${size}` : "", ...actionCardFlags(doc, token)]);
+  const wounds = doc.system?.wounds?.value;
+  return normalizeFlags([vehicle ? "vehicle" : "", ancestryFlag(doc), Number.isInteger(size) ? `size${size}` : "",
+    Number.isInteger(wounds) && wounds > 0 ? `wounded-${wounds}` : "", ...actionCardFlags(doc, token)]);
+}
+
+export function isWoundModifier(modifier) {
+  return ["SWADE.Wounds", "wounds", globalThis.game?.i18n?.localize("SWADE.Wounds")]
+    .some(label => label && String(modifier.label ?? "").toLowerCase() === label.toLowerCase());
 }
 
 export function ancestryFlag(doc) {

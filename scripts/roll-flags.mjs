@@ -1,4 +1,4 @@
-import {modifierFlags} from "./default-flags.mjs";
+import {isWoundModifier, modifierFlags} from "./default-flags.mjs";
 import {normalizeFlag, normalizeFlags} from "./rules.mjs";
 
 const FREE_ATTACK = "SBE.FreeAttack";
@@ -19,7 +19,7 @@ export function withModifierFlags(context, modifiers) {
   const previous = new Set(context.modifierOnlyFlags);
   const base = new Set(context.roll.filter(flag => !previous.has(flag)));
   const active = normalizeFlags(modifiers.flatMap(mod => {
-    if (!mod || mod.ignore) return [];
+    if (!mod || mod.ignore || isWoundModifier(mod)) return [];
     if (mod.label === FREE_ATTACK || mod.label === globalThis.game?.i18n?.localize(FREE_ATTACK)) return ["free-attack"];
     return Number(mod.value) === 0 ? [] : modifierFlags(mod);
   }));

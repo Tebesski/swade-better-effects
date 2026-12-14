@@ -9,7 +9,8 @@ export function effectItemData(source, folder = null) {
   effect.start = null;
   effect.duration = {...effect.duration, expired: false};
   const flags = effect.flags?.[MODULE_ID];
-  if (flags) for (const key of ["templateUuid", "itemEffect", "lingeringState", "lingeringParent", "lingeringProgress", "lingeringAppliedTurn", "lingeringSource"]) delete flags[key];
+  if (flags) for (const key of ["templateUuid", "itemEffect", "lingeringState", "lingeringParent", "lingeringProgress", "lingeringAppliedTurn", "lingeringSource",
+    "level", "grantedBy", "grantedItemSource", "dismissedItemGrants"]) delete flags[key];
   return {name: effect.name, img: effect.img, type: EFFECT_TYPE, folder,
     system: {description: effect.description ?? ""}, effects: [effect]};
 }

@@ -26,8 +26,8 @@ export function makeContext(actor, item, flags = [], options = {}) {
   const token = options.token?.document ?? options.token ?? actorToken(actor);
   const attackerFlags = normalizeFlags([...documentFlags(actor, token), ...documentFlags(token)]);
   const itemFlags = documentFlags(item);
-  const {rules: attackerRules, notes: attackerNotes} = collectRollEffects(actor, item, attackerFlags);
-  const context = {version: 1, hasRoll: true, roll: normalizeFlags([...flags, ...attackerFlags, ...itemFlags, actionNameFlag(item, options), ...rollCategoryFlags(item, options)]), attacker: attackerFlags, item: itemFlags,
+  const {rules: attackerRules, notes: attackerNotes, levelFlags} = collectRollEffects(actor, item, attackerFlags);
+  const context = {version: 1, hasRoll: true, roll: normalizeFlags([...flags, ...attackerFlags, ...itemFlags, ...levelFlags, actionNameFlag(item, options), ...rollCategoryFlags(item, options)]), attacker: attackerFlags, item: itemFlags,
     attribute: options.attribute ?? options.skill?.system?.attribute, rollType: options.kind ?? "damage",
     skill: options.skill ? {id: options.skill.id ?? null, name: options.skill.name ?? String(options.skill), modifier: Number(options.skill.system?.die?.modifier ?? 0)} : null,
     attributeModifier: Number(actor?.system.attributes?.[options.attribute]?.die?.modifier ?? 0),

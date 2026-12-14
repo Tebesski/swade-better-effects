@@ -40,6 +40,16 @@
   "styles": [
     "styles/better-effects.css"
   ],
+  "packs": [
+    {
+      "name": "system-effects",
+      "label": "SWADE System Effects",
+      "path": "packs/system-effects",
+      "type": "Item",
+      "system": "swade",
+      "ownership": {"PLAYER": "OBSERVER", "ASSISTANT": "OWNER"}
+    }
+  ],
   "languages": [
     {
       "lang": "en",

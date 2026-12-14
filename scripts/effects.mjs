@@ -1,10 +1,11 @@
 import {t as sbsI18n} from "./i18n.mjs";
-import {ADD_ITEM_KEY, APPLICATION_KEY, DEFENSES, EFFECT_TYPE, MAP_KEY, MODULE_ID, RESTRICT_KEY, SUPPRESS_KEY} from "./constants.mjs";
+import {ADD_ITEM_KEY, APPLICATION_KEY, CHAT_MESSAGE_KEY, DEFENSES, EFFECT_TYPE, MAP_KEY, MODULE_ID, RESTRICT_KEY, SUPPRESS_KEY} from "./constants.mjs";
 import {changeSignature, conditionFor, customChangeName, hasCondition, isOwnerCondition, normalizeFlags, selectorForKey, testPredicate, validatePredicate} from "./rules.mjs";
 import {documentFlags} from "./flags.mjs";
 import {MODIFY_FLAG_KEY, withSuppressionScope} from "./flag-changes.mjs";
 import {NOTE_PREFIX, noteBaseKey, noteSelectorForKey} from "./note-rules.mjs";
 import {itemLight, placeLightItem} from "./light.mjs";
+import {effectLevel, effectLevelFlag, hasLevelReference, levelValue} from "./effect-levels.mjs";
 
 const preparing = new WeakMap();
 
@@ -23,15 +24,17 @@ export function conditionsValid(effect) {
     || (validatePredicate(entry.predicate) && entry.signature === changeSignature(changes[index] ?? {})));
 }
 
-function collectChanges(effects, ownerFlags, {rules, notes}) {
+function collectChanges(effects, ownerFlags, {rules, notes, levelFlags}) {
   for (const effect of effects) {
     const flags = effect.flags[MODULE_ID] ?? {};
     const changes = effect._source.system.changes;
     // Ignore ordinary native effects before asking Foundry whether they're active.
     const legacy = rules && Array.isArray(flags.rules) && flags.rules.length;
-    if (!legacy && !(rules && flags.conditions?.some?.(entry => hasCondition(entry?.predicate)))
+    const levelFlag = levelFlags && effectLevelFlag(effect);
+    if (!levelFlag && !legacy && !(rules && flags.conditions?.some?.(entry => hasCondition(entry?.predicate)))
       && !changes.some(({key}) => (notes && key.startsWith(NOTE_PREFIX)) || (rules && isVirtualRollChange(key)))) continue;
     if (!effect.active) continue;
+    if (levelFlag && !flags.excludedTags?.includes(levelFlag) && !effect.transfer && effect.parent?.documentName === "Item") levelFlags.push(levelFlag);
     if (legacy) for (const rule of flags.rules) rules.push({...structuredClone(rule), ownerFlags: ownerFlags(), label: rule.label || effect.name});
     if (!conditionsValid(effect)) continue;
     const conditions = flags.conditions;
@@ -39,7 +42,8 @@ function collectChanges(effects, ownerFlags, {rules, notes}) {
       if (notes && change.key.startsWith(NOTE_PREFIX)) {
         const selector = noteSelectorForKey(noteBaseKey(change.key) ?? "");
         if (selector) notes.push({id: `${effect.uuid}:${index}`, selector, label: customChangeName(change, index, conditions) || effect.name,
-          html: String(change.value ?? ""), ownerFlags: ownerFlags(), predicate: structuredClone(conditionFor(change, index, conditions) ?? {op: "all", children: []})});
+          html: String(change.value ?? "").replace(/@level\b/g, String(effectLevel(effect))),
+          ownerFlags: ownerFlags(), predicate: structuredClone(conditionFor(change, index, conditions) ?? {op: "all", children: []})});
         continue;
       }
       if (!rules) continue;
@@ -47,7 +51,8 @@ function collectChanges(effects, ownerFlags, {rules, notes}) {
       if (!hasCondition(predicate) && !isVirtualRollChange(change.key)) continue;
       if (isOwnerCondition(change, predicate)) continue;
       const selector = selectorForKey(change.key);
-      if (selector) rules.push({selector, predicate: structuredClone(predicate ?? {op: "all", children: []}), type: change.type, value: change.value,
+      const value = levelValue(change.value, effect);
+      if (selector && value !== undefined) rules.push({selector, predicate: structuredClone(predicate ?? {op: "all", children: []}), type: change.type, value,
         priority: change.priority ?? undefined, label: customChangeName(change, index, conditions) || effect.name, ownerFlags: ownerFlags()});
     }
   }
@@ -79,7 +84,7 @@ export function collectEffectRules(effects, ownerFlags) {
 }
 
 export function collectRollEffects(actor, item, ownerFlags) {
-  return collectActorChanges(actor, item, ownerFlags, {rules: [], notes: []});
+  return collectActorChanges(actor, item, ownerFlags, {rules: [], notes: [], levelFlags: []});
 }
 
 export function wrapMethod(object, name, wrapper) {
@@ -95,6 +100,17 @@ export function collectRollNotes(actor, item, ownerFlags) {
 }
 
 export function installConditionGate() {
+  wrapMethod(CONFIG.ActiveEffect.documentClass, "applyChange", function (original, document, change, ...args) {
+    if (!change.effect || !hasLevelReference(change.value)) return original(document, change, ...args);
+    let value = levelValue(change.value, change.effect);
+    if (value === undefined) return {};
+    let type = change.type;
+    if (type === "subtract" && change.key.startsWith("system.stats.globalMods.") && typeof value === "number") {
+      type = "add";
+      value = -value;
+    }
+    return original(document, {...change, value, type, sbeLevelSource: change}, ...args);
+  });
   wrapMethod(CONFIG.ActiveEffect.documentClass, "_updateTraitRollEffects", function (original, entries, change, ...args) {
     const result = original(entries, change, ...args);
     const effect = change.effect;
@@ -102,7 +118,7 @@ export function installConditionGate() {
     if (!conditions?.some?.(entry => entry?.customName)) return result;
     // Foundry fills in the effective priority on the prepared change.
     const changes = effect._source.system.changes;
-    const index = changes.findIndex(row => changeSignature(row) === changeSignature({...change, priority: row.priority ?? null}));
+    const index = changes.findIndex(row => changeSignature(row) === changeSignature({...change.sbeLevelSource ?? change, priority: row.priority ?? null}));
     const name = index < 0 ? "" : customChangeName(changes[index], index, conditions);
     if (name) {
       const entry = entries.find(row => row.effectID === effect.id);
@@ -112,7 +128,7 @@ export function installConditionGate() {
   });
   wrapMethod(CONFIG.ActiveEffect.documentClass.prototype, "shouldApplyChange", function (original, change, options) {
     if (change.key.startsWith(NOTE_PREFIX) || change.key.startsWith("sbe.targetRoll.") || change.key.startsWith("sbe.powerRoll.") ||
-      [MODIFY_FLAG_KEY, MAP_KEY, ADD_ITEM_KEY, APPLICATION_KEY, RESTRICT_KEY, SUPPRESS_KEY].includes(change.key) || Object.hasOwn(DEFENSES, change.key)) return false;
+      [MODIFY_FLAG_KEY, MAP_KEY, ADD_ITEM_KEY, APPLICATION_KEY, CHAT_MESSAGE_KEY, RESTRICT_KEY, SUPPRESS_KEY].includes(change.key) || Object.hasOwn(DEFENSES, change.key)) return false;
     const conditions = this.getFlag(MODULE_ID, "conditions");
     if (conditions == null) return original(change, options);
     if (!Array.isArray(conditions)) return false;
@@ -174,6 +190,10 @@ export function effectApplicationData(effect, origin, binding) {
   delete flags.lingeringParent;
   delete flags.lingeringAppliedTurn;
   delete flags.lingeringSource;
+  delete flags.level;
+  delete flags.grantedBy;
+  delete flags.grantedItemSource;
+  delete flags.dismissedItemGrants;
   const actor = effect.actor;
   if (binding) flags.lingeringSource = binding;
   else if (actor) flags.lingeringSource = {actorUuid: actor.uuid, tokenUuid: actor.token?.uuid ?? null};

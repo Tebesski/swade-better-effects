@@ -12,6 +12,7 @@ import {normalizeFlag} from "./rules.mjs";
 import {LINGERING_APPLIED_TURN, LINGERING_PARENT, isApplicationTurn, outcomeEffects} from "./lingering-effects.mjs";
 import {inferLingeringSource, rollLingeringOpposition} from "./lingering-opposition.mjs";
 import {lingeringRollFlags} from "./request-data.mjs";
+import {sendTurnMessages} from "./effect-chat.mjs";
 
 const pending = new Map();
 const stateKey = "lingeringState";
@@ -236,6 +237,7 @@ export function registerLingeringEffects() {
   for (const [method, timing] of [["_onStartTurn", "start"], ["_onEndTurn", "end"]]) {
     wrapMethod(combat, method, async function (original, combatant, turn) {
       await original(combatant, turn);
+      void sendTurnMessages(this, combatant, timing, turn).catch(error => console.error(`${MODULE_ID} | Effect chat`, error));
       void requestAtTurn(this, combatant, timing, turn)
         .catch(error => console.error(`${MODULE_ID} | Lingering turn request`, error));
     });

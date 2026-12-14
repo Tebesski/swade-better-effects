@@ -34,6 +34,8 @@ import {installEffectVisibility} from "./visibility.mjs";
 import {registerOnsets} from "./onset.mjs";
 import {registerFreeAttackPreset} from "./roll-flags.mjs";
 import {renderChatFlags} from "./chat-flags.mjs";
+import {decorateEffectIcon, installEffectPanels, onEffectIconClick, removeLinkedDocument} from "./effect-panels.mjs";
+import {registerEffectChat} from "./effect-chat.mjs";
 
 class EffectTemplateData extends foundry.abstract.TypeDataModel {
   static defineSchema() { return {description: new foundry.data.fields.HTMLField()}; }
@@ -66,6 +68,8 @@ Hooks.once("init", () => {
   registerLingeringEffects();
   registerEffectDurations();
   installEffectVisibility();
+  installEffectPanels();
+  registerEffectChat();
   registerOnsets();
   registerTileLights();
   registerSenseVision();
@@ -97,7 +101,8 @@ Hooks.once("setup", async () => {
     openFlagLibrary: () => new FlagLibrary().render({force: true}), openOpposedRoll, castingTraitOpposition, managesAttackRows, openRollRequest, openBoundRollRequest, openRollRequestLibrary, rollRequestedTrait,
     buildRollRequest, configureRollRequest, generateRollRequest, postApplicationRequest, makeRollContext: makeContext, powerRollModifier, setPowerPreparation, effectCatalog, pickEffect,
     saveTemplateDamage, inlineDamageMessage, rollInlineDamage, openCombatAbilities, snapshotItemApplications, runDefensiveApplications, activeVisorTint,
-    filterSuppressedModifiers, applyAutomaticDamage, automaticDamageCardUpdates, recordDamageResolution, snapshotDamageFormulas, renderChatFlags});
+    filterSuppressedModifiers, applyAutomaticDamage, automaticDamageCardUpdates, recordDamageResolution, snapshotDamageFormulas, renderChatFlags,
+    decorateEffectIcon, onEffectIconClick, removeLinkedDocument});
   await foundry.applications.handlebars.loadTemplates([`${TEMPLATE}/damage-summary.hbs`, `${TEMPLATE}/effect-reference.hbs`]);
 });
 

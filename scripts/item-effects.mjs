@@ -1,12 +1,17 @@
 import {t as sbsI18n} from "./i18n.mjs";
-import {ADD_ITEM_KEY, MODULE_ID} from "./constants.mjs";
-import {conditionsValid} from "./effects.mjs";
-import {hasCondition} from "./rules.mjs";
+import {ADD_ITEM_KEY, EFFECT_TYPE, MODULE_ID} from "./constants.mjs";
+import {conditionsValid, effectApplicationData} from "./effects.mjs";
+import {hasCondition, needsContext, testPredicate} from "./rules.mjs";
+import {documentFlags} from "./flags.mjs";
 import {withSuppressionScope} from "./flag-changes.mjs";
 import {grantEquipmentState, occupiedHands} from "./grant-equipment.mjs";
+import {pendingOnset} from "./onset-data.mjs";
 
-const GRANT_SOURCE = "grantedItemSource";
+export const GRANT_SOURCE = "grantedItemSource";
+const DISMISSED = "dismissedItemGrants";
 export const isItemEffect = effect => effect?.parent?.documentName === "Item" && !!effect.getFlag(MODULE_ID, "itemEffect");
+const coordinatorFor = actor => game.users.activeGM
+  ?? game.users.find(user => user.active && actor.testUserPermission(user, "OWNER"));
 
 export function grantEquipOptions(item) {
   if (!item?.system || !("equipStatus" in item.system)) return [];
@@ -28,16 +33,40 @@ export function readItemGrant(value) {
 
 export async function resolveGrantItem(uuid) {
   const item = await foundry.utils.fromUuid(String(uuid ?? "").trim()).catch(() => null);
-  return item?.documentName === "Item" && item.visible ? item : null;
+  return ["Item", "ActiveEffect"].includes(item?.documentName) && item.visible ? item : null;
 }
 
-function itemGrants(effect) {
+export function grantSources(document) {
+  const sources = document?.flags?.[MODULE_ID]?.grantedBy;
+  return Array.isArray(sources) ? sources : [];
+}
+
+export async function dismissGrant(document) {
+  const grant = document.getFlag(MODULE_ID, GRANT_SOURCE);
+  if (!grant) return;
+  let dismissedSource = false;
+  for (const {uuid} of grantSources(document)) {
+    const source = foundry.utils.fromUuidSync(uuid);
+    if (!source?.isOwner) continue;
+    dismissedSource = true;
+    const dismissed = source.getFlag(MODULE_ID, DISMISSED) ?? [];
+    if (!dismissed.includes(grant)) await source.setFlag(MODULE_ID, DISMISSED, [...dismissed, grant]);
+  }
+  return dismissedSource;
+}
+
+function itemGrants(effect, ownerFlags) {
   const changes = effect._source.system.changes;
   if (!effect.active || !conditionsValid(effect)) return [];
   const conditions = effect.getFlag(MODULE_ID, "conditions") ?? [];
+  const dismissed = effect.getFlag(MODULE_ID, DISMISSED) ?? [];
   return changes
-    .filter((change, index) => change.key === ADD_ITEM_KEY && change.type === "add" && !hasCondition(conditions[index]?.predicate))
-    .map(change => readItemGrant(change.value)).filter(grant => grant.uuid);
+    .filter((change, index) => {
+      if (change.key !== ADD_ITEM_KEY || change.type !== "add") return false;
+      const predicate = conditions[index]?.predicate;
+      return !hasCondition(predicate) || !needsContext(predicate) && testPredicate(predicate, {actor: ownerFlags()});
+    })
+    .map(change => readItemGrant(change.value)).filter(({uuid}) => uuid && !dismissed.includes(uuid));
 }
 
 function sourceUuids(item) {
@@ -48,26 +77,27 @@ async function planItemGrants(actor) {
   const managed = new Map();
   const originalSources = new Set();
   const roots = new Set();
-  const effectsByItem = new Map();
+  const grantedEffects = new Map();
   for (const effect of actor.allApplicableEffects()) {
     if (!effect._source.system.changes.some(change => change.key === ADD_ITEM_KEY)) continue;
-    if (effect.parent === actor || !effect.parent.getFlag(MODULE_ID, GRANT_SOURCE)) roots.add(effect);
+    const source = effect.getFlag(MODULE_ID, GRANT_SOURCE) ?? effect.parent.getFlag(MODULE_ID, GRANT_SOURCE);
+    if (!source) roots.add(effect);
     else {
-      const effects = effectsByItem.get(effect.parent.id) ?? [];
+      const effects = grantedEffects.get(source) ?? [];
       effects.push(effect);
-      effectsByItem.set(effect.parent.id, effects);
+      grantedEffects.set(source, effects);
     }
   }
-  const hasGrants = roots.size > 0 || effectsByItem.size > 0;
-  for (const item of actor.items) {
-    const source = item.getFlag(MODULE_ID, GRANT_SOURCE);
-    if (source) {
-      const list = managed.get(source) ?? [];
-      list.push(item);
-      managed.set(source, list);
-    } else if (hasGrants) {
-      for (const uuid of sourceUuids(item)) originalSources.add(uuid);
+  const hasGrants = roots.size > 0;
+  for (const document of [...actor.items, ...actor.effects]) {
+    const source = document.getFlag(MODULE_ID, GRANT_SOURCE);
+    if (!source) {
+      if (hasGrants) for (const uuid of sourceUuids(document)) originalSources.add(uuid);
+      continue;
     }
+    const list = managed.get(source) ?? [];
+    list.push(document);
+    managed.set(source, list);
   }
   if (!hasGrants && !managed.size) return;
 
@@ -75,35 +105,61 @@ async function planItemGrants(actor) {
   // granted items cannot keep itself on the actor after its source goes away.
   const wanted = withSuppressionScope(actor, () => {
     const grants = new Map();
+    let flags;
     for (const effect of roots) {
-      for (const grant of itemGrants(effect)) {
+      for (const grant of itemGrants(effect, () => flags ??= documentFlags(actor))) {
         const {uuid} = grant;
-        if (originalSources.has(uuid) || grants.has(uuid)) continue;
-        grants.set(uuid, grant);
-        const existing = managed.get(uuid)?.[0];
-        for (const embedded of effectsByItem.get(existing?.id) ?? []) roots.add(embedded);
+        if (originalSources.has(uuid) || effect.getFlag(MODULE_ID, GRANT_SOURCE) === uuid
+          || effect.parent.getFlag(MODULE_ID, GRANT_SOURCE) === uuid) continue;
+        const current = grants.get(uuid);
+        if (current) {
+          if (!current.sources.some(source => source.uuid === effect.uuid)) current.sources.push({uuid: effect.uuid, name: effect.name});
+        } else {
+          grants.set(uuid, {...grant, sources: [{uuid: effect.uuid, name: effect.name}]});
+          for (const embedded of grantedEffects.get(uuid) ?? []) roots.add(embedded);
+        }
       }
     }
     return grants;
   });
   if (!wanted.size && !managed.size) return;
-  const added = await Promise.all([...wanted].filter(([uuid]) => !managed.has(uuid)).map(async ([uuid, {equipStatus, hand}]) => {
+  const added = await Promise.all([...wanted].filter(([uuid]) => !managed.has(uuid)).map(async ([uuid, {equipStatus, hand, sources}]) => {
     const item = await resolveGrantItem(uuid);
-    if (!item || sourceUuids(item).some(source => originalSources.has(source))) return null;
+    if (!item || sourceUuids(item).some(source => originalSources.has(source))) return [];
+    const flags = {[GRANT_SOURCE]: uuid, grantedBy: sources};
+    if (item.documentName === "ActiveEffect" || item.type === EFFECT_TYPE) {
+      const effects = item.documentName === "ActiveEffect" ? [item] : item.effects;
+      return Array.from(effects, effect => {
+        const data = effectApplicationData(effect, item.uuid, {actorUuid: actor.uuid, tokenUuid: actor.token?.uuid ?? null});
+        Object.assign(data.flags[MODULE_ID], flags);
+        data.disabled = false;
+        return {type: "ActiveEffect", data};
+      });
+    }
     const data = item.toObject();
     for (const key of ["_id", "_stats", "folder", "sort", "ownership"]) delete data[key];
     if (data.flags?.swade) delete data.flags.swade.hasGranted;
-    foundry.utils.setProperty(data, `flags.${MODULE_ID}.${GRANT_SOURCE}`, item.uuid);
-    if ("equipStatus" in item.system) {
-      return {data, uuid: item.uuid, equipStatus, hand, item};
-    }
-    return {data};
+    data.flags ??= {};
+    data.flags[MODULE_ID] = {...data.flags[MODULE_ID], ...flags};
+    return [{type: "Item", data, uuid, equipStatus, hand, item: "equipStatus" in item.system ? item : undefined}];
   }));
-  const remove = [...managed].flatMap(([uuid, items]) => items.slice(wanted.has(uuid) ? 1 : 0).map(item => item.id));
-  const create = added.filter(Boolean);
-  if (!remove.length && !create.length) return;
-  const removing = new Set(remove);
-  const occupied = occupiedHands(actor.items.filter(item => !removing.has(item.id)));
+  const remove = [], update = [];
+  for (const [uuid, documents] of managed) {
+    const grant = wanted.get(uuid);
+    let keptItem = false;
+    for (const document of documents) {
+      if (!grant || document.documentName === "Item" && keptItem) {
+        remove.push(document);
+        continue;
+      }
+      keptItem ||= document.documentName === "Item";
+      if (!foundry.utils.equals(grantSources(document), grant.sources)) update.push({document, sources: grant.sources});
+    }
+  }
+  const create = added.flat();
+  if (!remove.length && !create.length && !update.length) return;
+  const removing = new Set(remove.map(document => document.uuid));
+  const occupied = occupiedHands(actor.items.filter(item => !removing.has(item.uuid)));
   for (const grant of create) {
     if (!grant.item) continue;
     const before = new Set(occupied);
@@ -113,7 +169,7 @@ async function planItemGrants(actor) {
       foundry.utils.setProperty(grant.data, `flags.${MODULE_ID}.grantedEquipHand`, [...occupied].find(hand => !before.has(hand)));
     }
   }
-  return {remove, create, signature: JSON.stringify([...wanted.keys()].sort())};
+  return {remove, update, create, signature: JSON.stringify([...wanted].map(([uuid, grant]) => [uuid, grant.sources]).sort())};
 }
 
 export function registerItemGrants() {
@@ -127,8 +183,7 @@ export function registerItemGrants() {
   });
   function schedule(actor, userId) {
     if (!game.ready || !actor?.isOwner) return;
-    const coordinator = game.users.activeGM
-      ?? game.users.find(user => user.active && actor.testUserPermission(user, "OWNER"));
+    const coordinator = coordinatorFor(actor);
     if ((coordinator?.id ?? userId) !== game.user.id) return;
     const uuid = actor.uuid;
     const running = pending.get(uuid);
@@ -153,12 +208,21 @@ export function registerItemGrants() {
               break;
             }
             seen.add(plan.signature);
-            if (plan.remove.length) await current.deleteEmbeddedDocuments("Item", plan.remove, {sbeItemGrant: true});
+            for (const type of ["ActiveEffect", "Item"]) {
+              const remove = plan.remove.filter(document => document.documentName === type).map(document => document.id);
+              if (remove.length) await current.deleteEmbeddedDocuments(type, remove, {sbeItemGrant: true});
+            }
             if (state.dirty) break;
-            if (plan.create.length) {
-              const sbeGrantEquipStatus = Object.fromEntries(plan.create.filter(grant => grant.equipStatus !== undefined)
+            for (const type of ["Item", "ActiveEffect"]) {
+              const update = plan.update.filter(({document}) => document.documentName === type)
+                .map(({document, sources}) => ({_id: document.id, [`flags.${MODULE_ID}.grantedBy`]: sources}));
+              if (update.length) await current.updateEmbeddedDocuments(type, update, {sbeItemGrant: true});
+              if (state.dirty) break;
+              const create = plan.create.filter(grant => grant.type === type);
+              if (!create.length) continue;
+              const sbeGrantEquipStatus = Object.fromEntries(create.filter(grant => grant.item && grant.equipStatus !== undefined)
                 .map(({uuid, equipStatus}) => [uuid, equipStatus]));
-              await current.createEmbeddedDocuments("Item", plan.create.map(grant => grant.data),
+              await current.createEmbeddedDocuments(type, create.map(grant => grant.data),
                 {renderSheet: false, sbeItemGrant: true, sbeGrantEquipStatus});
             }
           }
@@ -172,7 +236,19 @@ export function registerItemGrants() {
   }
   for (const event of ["create", "update", "delete"]) {
     Hooks.on(`${event}ActiveEffect`, (effect, ...args) => {
-      if (!args.at(-2)?.sbeItemGrant) schedule(effect.actor, args.at(-1));
+      if (args.at(-2)?.sbeItemGrant) return;
+      const actor = effect.actor;
+      const userId = args.at(-1);
+      if (event === "delete" && effect.duration?.remaining <= 0 && !effect.disabled) {
+        if (pendingOnset(effect)) return; // Onset will create the replacement effect.
+        if (actor && grantSources(effect).length && coordinatorFor(actor)?.isSelf) {
+          // A linked timed effect completes once per grant. Expiry must not reset its duration.
+          void dismissGrant(effect).catch(error => console.error(`${MODULE_ID} | Add Item expiry`, error))
+            .finally(() => schedule(actor, userId));
+          return;
+        }
+      }
+      schedule(actor, userId);
     });
     Hooks.on(`${event}Item`, (item, ...args) => {
       if (!args.at(-2)?.sbeItemGrant) schedule(item.actor, args.at(-1));
@@ -180,7 +256,10 @@ export function registerItemGrants() {
   }
   Hooks.on("createActor", (actor, _options, userId) => schedule(actor, userId));
   Hooks.on("updateActor", (actor, change, options, userId) => {
-    if (!options.sbeItemGrant && (change.effects || change.items)) schedule(actor, userId);
+    if (!options.sbeItemGrant && (change.effects || change.items || change.flags?.[MODULE_ID]
+      || Object.keys(change).some(key => key.startsWith(`flags.${MODULE_ID}.`)) || change.system?.stats?.size !== undefined
+      || change.system?.details?.species || change.system?.size !== undefined
+      || change.system?.wounds?.value !== undefined || Object.hasOwn(change, "system.wounds.value"))) schedule(actor, userId);
   });
   Hooks.on("createToken", (token, _options, userId) => {
     if (!token.actorLink) schedule(token.actor, userId);

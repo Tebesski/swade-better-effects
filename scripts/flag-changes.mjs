@@ -1,5 +1,6 @@
 import {changeSignature, flagMatcher, hasCondition, normalizeFlag, normalizeFlags, normalizePattern} from "./rules.mjs";
 import {SUPPRESS_KEY} from "./constants.mjs";
+import {effectLevelFlag} from "./effect-levels.mjs";
 
 export const MODIFY_FLAG_KEY = "sbe.modifyFlag";
 
@@ -26,7 +27,7 @@ export function scopedSuppression(actor, compute) {
 export function effectFlags(effect) {
   const data = effect.flags?.[scope] ?? {};
   const excluded = new Set(normalizeFlags(data.excludedTags));
-  return normalizeFlags([normalizeFlag(effect.name), ...normalizeFlags(data.tags)]).filter(flag => !excluded.has(flag));
+  return normalizeFlags([normalizeFlag(effect.name), effectLevelFlag(effect), ...normalizeFlags(data.tags)]).filter(flag => !excluded.has(flag));
 }
 
 function available(effect) {
