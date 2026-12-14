@@ -2,6 +2,8 @@ import {EFFECT_TYPE, MODULE_ID} from "./constants.mjs";
 import {effectApplicationData, wrapMethod} from "./effects.mjs";
 import {onsetUnits, onsetValue, pendingOnset} from "./onset-data.mjs";
 import {canSeeEffect, effectDisplayMode, hiddenFromPlayers, setEffectVisibility, sheetEffect} from "./visibility.mjs";
+import {effectCounter} from "./counter-data.mjs";
+import {applyCounterSources} from "./counter-effects.mjs";
 
 const worldOnsets = new Set();
 const worldItem = item => item?.documentName === "Item" && !item.actor && !item.pack;
@@ -32,12 +34,18 @@ function installOnsetCreation() {
   wrapMethod(effectClass, "createDocuments", function (original, data = [], options = {}) {
     const {parent, sbeApplyOnset, sbeReleaseOnset} = options;
     const applies = parent?.documentName === "Actor" || parent?.documentName === "Item" && sbeApplyOnset;
-    if (!applies || parent.pack || sbeReleaseOnset) return original(data, options);
-    return original(data.map(effect => {
+    if (!applies || parent.pack || options.sbeCounterSync) return original(data, options);
+    const create = sources => original(sbeReleaseOnset ? sources : sources.map(effect => {
       const config = effect.flags?.[MODULE_ID]?.onset;
       const value = onsetValue(config?.value);
       return value && !pendingOnset(effect) ? markerSource(effect, config, value) : effect;
     }), options);
+    const counters = parent.documentName === "Actor" && data.filter(effectCounter);
+    if (!counters?.length) return create(data);
+    return applyCounterSources(parent, counters).then(async effects => {
+      const others = data.filter(effect => !effectCounter(effect));
+      return others.length ? [...effects, ...await create(others)] : effects;
+    });
   });
   // SWADE excludes item effects from the core registry, whose refresh requires an actor.
   const prototype = effectClass.prototype;

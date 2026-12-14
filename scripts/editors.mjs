@@ -19,6 +19,7 @@ import {configureLight, lightConfiguration} from "./light.mjs";
 import {configureSense, senseConfiguration} from "./sense.mjs";
 import {ONSET_UNITS, onsetUnits, onsetValue, pendingOnset} from "./onset-data.mjs";
 import {effectLevel, hasLevelReference, levelValue, maximumLevel} from "./effect-levels.mjs";
+import {counterState, effectCounter} from "./counter-data.mjs";
 import {configureEffectChat, validateEffectChat} from "./effect-chat.mjs";
 
 let Wizard;
@@ -223,7 +224,7 @@ export function initializeWizard() {
         if (privateOnset) flags.onset.hideFromPlayers = privateOnset.checked;
       }
       const level = value("sbe.maxLevel");
-      if (level !== undefined) {
+      if (level !== undefined && !effectCounter(this.draft)) {
         this.draft.flags ??= {};
         (this.draft.flags[MODULE_ID] ??= {}).maxLevel = maximumLevel(level);
       }
@@ -322,11 +323,14 @@ export function initializeWizard() {
         label.textContent = game.i18n.localize("SBE.Levels");
         const fields = document.createElement("span");
         fields.className = "form-fields";
-        const limit = maximumLevel(this.draft.flags?.[MODULE_ID]?.maxLevel);
+        const counter = effectCounter(this.draft);
+        const owner = this.document.documentName === "Actor" ? this.document : this.document.actor;
+        const limit = counterState(owner, counter)?.max ?? maximumLevel(this.draft.flags?.[MODULE_ID]?.maxLevel);
         const input = document.createElement("input");
         Object.assign(input, {id: label.htmlFor, name: "sbe.maxLevel", type: "number", min: "0", step: "1",
           placeholder: "∞", value: limit ?? ""});
-        input.title = game.i18n.localize("SBE.LevelsHint");
+        if (counter) input.disabled = true;
+        input.title = game.i18n.localize(counter ? "SBE.CounterLevelsHint" : "SBE.LevelsHint");
         fields.append(input);
         levels.append(label, fields);
         basics.append(levels);

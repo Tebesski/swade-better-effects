@@ -6,6 +6,7 @@ import {documentFlags} from "./flags.mjs";
 import {withSuppressionScope} from "./flag-changes.mjs";
 import {grantEquipmentState, occupiedHands} from "./grant-equipment.mjs";
 import {pendingOnset} from "./onset-data.mjs";
+import {effectCounter} from "./counter-data.mjs";
 
 export const GRANT_SOURCE = "grantedItemSource";
 const DISMISSED = "dismissedItemGrants";
@@ -44,8 +45,12 @@ export function grantSources(document) {
 export async function dismissGrant(document) {
   const grant = document.getFlag(MODULE_ID, GRANT_SOURCE);
   if (!grant) return;
+  return dismissGrantSources(grant, grantSources(document));
+}
+
+async function dismissGrantSources(grant, sources) {
   let dismissedSource = false;
-  for (const {uuid} of grantSources(document)) {
+  for (const {uuid} of sources) {
     const source = foundry.utils.fromUuidSync(uuid);
     if (!source?.isOwner) continue;
     dismissedSource = true;
@@ -224,6 +229,10 @@ export function registerItemGrants() {
                 .map(({uuid, equipStatus}) => [uuid, equipStatus]));
               await current.createEmbeddedDocuments(type, create.map(grant => grant.data),
                 {renderSheet: false, sbeItemGrant: true, sbeGrantEquipStatus});
+              // A counter grant inflicts a point once. The shared marker can also contain points from other sources.
+              for (const {data} of create) if (type === "ActiveEffect" && effectCounter(data)) {
+                await dismissGrantSources(data.flags[MODULE_ID][GRANT_SOURCE], grantSources(data));
+              }
             }
           }
         }

@@ -3,6 +3,7 @@ import {applyFlagChanges, suppressionMatcher, suppressesFlag} from "./flag-chang
 import {ATTACK_RANGE_FLAGS} from "./attack-range.mjs";
 import {attackPenaltyFlags} from "./attack-penalties.mjs";
 import {effectLevelFlag} from "./effect-levels.mjs";
+import {effectCounter} from "./counter-data.mjs";
 
 export const EQUIPMENT_FLAGS = ["stored", "carried", "equipped", "off-hand", "main-hand", "two-hands"];
 const LIGHT_FLAGS = ["bright-light", "dim-light", "dark-light", "pitch-dark-light"];
@@ -58,7 +59,9 @@ function actionCardFlags(actor, token) {
 }
 
 export function automaticFlags(doc, token) {
-  if (doc?.documentName === "ActiveEffect") return normalizeFlags([normalizeFlag(doc.name), effectLevelFlag(doc)]);
+  if (doc?.documentName === "ActiveEffect") return normalizeFlags([
+    effectCounter(doc) === "wounds" ? "" : normalizeFlag(doc.name), effectLevelFlag(doc)
+  ]);
   if (doc?.documentName === "Item") {
     const flags = [normalizeFlag(doc.name), ...equipmentFlags(doc)];
     if (doc.type === "shield") flags.push("shield");

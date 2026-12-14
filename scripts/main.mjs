@@ -36,6 +36,7 @@ import {registerFreeAttackPreset} from "./roll-flags.mjs";
 import {renderChatFlags} from "./chat-flags.mjs";
 import {decorateEffectIcon, installEffectPanels, onEffectIconClick, removeLinkedDocument} from "./effect-panels.mjs";
 import {registerEffectChat} from "./effect-chat.mjs";
+import {registerCounterEffects} from "./counter-effects.mjs";
 
 class EffectTemplateData extends foundry.abstract.TypeDataModel {
   static defineSchema() { return {description: new foundry.data.fields.HTMLField()}; }
@@ -71,6 +72,7 @@ Hooks.once("init", () => {
   installEffectPanels();
   registerEffectChat();
   registerOnsets();
+  registerCounterEffects();
   registerTileLights();
   registerSenseVision();
   registerApplications();

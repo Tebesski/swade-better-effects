@@ -1,5 +1,7 @@
 import {MODULE_ID} from "./constants.mjs";
-import {effectLevel, maximumLevel, stackableEffect} from "./effect-levels.mjs";
+import {effectLevel, effectLevelLimit, stackableEffect} from "./effect-levels.mjs";
+import {effectCounter} from "./counter-data.mjs";
+import {adjustCounterEffect} from "./counter-effects.mjs";
 import {dismissGrant, grantSources, GRANT_SOURCE} from "./item-effects.mjs";
 import {wrapMethod} from "./effects.mjs";
 import {canSeeEffect, sheetEffect} from "./visibility.mjs";
@@ -98,7 +100,8 @@ export function onEffectIconClick(effect, event) {
       if (sources) return ui.notifications.warn(game.i18n.format("SBE.LinkedRemoval", {name: current.name, sources}));
       return confirmRemoval(current);
     }
-    const limit = maximumLevel(current.flags[MODULE_ID]?.maxLevel) ?? Number.MAX_SAFE_INTEGER;
+    if (effectCounter(current)) return adjustCounterEffect(current, decrement ? -1 : 1);
+    const limit = effectLevelLimit(current) ?? Number.MAX_SAFE_INTEGER;
     const next = Math.min(limit, level + (decrement ? -1 : 1));
     if (next !== level) await current.setFlag(MODULE_ID, "level", next);
   });

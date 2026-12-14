@@ -7,6 +7,10 @@
     }
   },
   "SBE": {
+    "WoundedEffect": "Wounded",
+    "FatiguedEffect": "Fatigued",
+    "CounterUnavailable": "{actor} has no counter for {counter}.",
+    "CounterLevelsHint": "Levels follow the actor’s Wounds or Fatigue maximum.",
     "ChatBehaviour": {
       "Name": "Chat Message",
       "Configure": "Configure message",

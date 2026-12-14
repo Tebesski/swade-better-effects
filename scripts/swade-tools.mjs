@@ -13,6 +13,7 @@ import {setInlineAttackOutcome, setInlineDamageDefense} from "./inline-damage.mj
 import {toolsDamageHits} from "./inline-damage-data.mjs";
 import {firingAction, isActionRecoil} from "./attack-penalties.mjs";
 import {withModifierFlags} from "./roll-flags.mjs";
+import {FATIGUE_INCAPACITY, isBruiseIncapacity} from "./counter-effects.mjs";
 
 function toolsModifierFlags(roller, context) {
   return withModifierFlags(context, (roller.reasons ?? []).flatMap(reason => {
@@ -27,12 +28,18 @@ export async function initializeSwadeTools() {
   if (!game.modules.get("swade-tools")?.active) return;
   try {
     const base = await moduleScriptBase("swade-tools");
-    const [{default: RollControl}, gb, {default: BasicRoll}, {default: CharRoll}] = await Promise.all([
+    const [{default: RollControl}, gb, {default: BasicRoll}, {default: CharRoll}, {default: StatusIcon}] = await Promise.all([
       import(new URL("scripts/class/RollControl.js", base).href),
       import(new URL("scripts/gb.js", base).href),
       import(new URL("scripts/class/BasicRoll.js", base).href),
-      import(new URL("scripts/class/CharRoll.js", base).href)
+      import(new URL("scripts/class/CharRoll.js", base).href),
+      import(new URL("scripts/class/StatusIcon.js", base).href)
     ]);
+    wrapMethod(StatusIcon.prototype, "markDefeated", function (original, ...args) {
+      const actor = this.getActor();
+      if (actor?.effects.some(effect => effect.active && (isBruiseIncapacity(effect) || effect.getFlag(MODULE_ID, FATIGUE_INCAPACITY)))) return;
+      return original(...args);
+    });
     setInlineDamageDefense((actor, area) => {
       if (actor.type === "vehicle") return {toughness: actor.system.toughness.total, armor: actor.system.toughness.armor};
       const armor = gb.getArmorArea(actor, area) ?? gb.getArmorArea(actor);

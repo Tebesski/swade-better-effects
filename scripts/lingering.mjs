@@ -13,6 +13,7 @@ import {LINGERING_APPLIED_TURN, LINGERING_PARENT, isApplicationTurn, outcomeEffe
 import {inferLingeringSource, rollLingeringOpposition} from "./lingering-opposition.mjs";
 import {lingeringRollFlags} from "./request-data.mjs";
 import {sendTurnMessages} from "./effect-chat.mjs";
+import {effectCounter} from "./counter-data.mjs";
 
 const pending = new Map();
 const stateKey = "lingeringState";
@@ -190,7 +191,7 @@ async function resolveRequest(message, context, request, data) {
         return data;
       }));
       if (!applied.length) throw new Error(sbsI18n("swade-better-effects.UI.Nolinkedeffectswerecreated_dee8e541bf"));
-      appliedUuids.push(...applied.map(effect => effect.uuid));
+      appliedUuids.push(...applied.filter(effect => !effectCounter(effect)).map(effect => effect.uuid));
       summary.applied = [...(summary.applied ?? []), ...applied.map(effect => effect.name)];
       if (entry.removeWithParent && !foundry.utils.fromUuidSync(effect.uuid)?.modifiesActor) await removeDependentEffects(effect);
     } catch (error) {
