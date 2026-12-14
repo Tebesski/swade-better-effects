@@ -8,7 +8,7 @@ import {normalizeFlags} from "./rules.mjs";
 import {usesTargetRows, shakeOffAction} from "../../swade-better-setting/scripts/chat-target-data.mjs";
 import {damageSource, damageResolution, inlineAttackOutcome, inlineDamageActions, inlineDamageMessage, registerInlineDamage, revertDamageResolution, rollInlineDamage, templateDamageRecords, unlockDamageResolution} from "./inline-damage.mjs";
 import {resolveMessageDamage, refreshInlineDamageResolvers} from "./damage.mjs";
-import {templateOpposition, templateOppositionRequests} from "./template-opposition.mjs";
+import {requiredOpposedTrait, templateOpposition, templateOppositionRequests} from "./template-opposition.mjs";
 
 const choosers = new Map();
 const RESULT_QUERY = `${MODULE_ID}.targetResult`;
@@ -52,9 +52,14 @@ async function saveTargetResult({messageId, targetUuid, result}, {user}) {
   const message = game.messages.get(messageId), token = foundry.utils.fromUuidSync(targetUuid);
   if (!message || !token?.actor?.testUserPermission(user, "OWNER") || !responseTargets(message).has(targetUuid)) throw new Error(sbsI18n("swade-better-effects.UI.Youcannotupdatethistargets_86e86126ca"));
   if (!user.isGM && (message.blind || message.whisper.length && !message.whisper.includes(user.id) && message.author.id !== user.id)) throw new Error(sbsI18n("swade-better-effects.UI.Thisrollisprivate_3e88e26503"));
-  if (requiresExplicitOpposition(message) && (result.mode !== "opposed" || !oppositionSource(message, targetUuid, user)))
-    throw new Error(sbsI18n("swade-better-effects.UI.DamageCardResistanceUnavailable"));
   if (!Number.isFinite(result.total) || !["opposed", "shakeOff"].includes(result.mode)) throw new Error(sbsI18n("swade-better-effects.UI.Invalidtargetrollresult_65e80e749d"));
+  if (requiresExplicitOpposition(message)) {
+    const opposition = oppositionSource(message, targetUuid, user);
+    if (result.mode !== "opposed" || !opposition) throw new Error(sbsI18n("swade-better-effects.UI.DamageCardResistanceUnavailable"));
+    const trait = requiredOpposedTrait(token.actor, opposition.trait, opposedAttributes());
+    if (trait && (result.trait?.kind !== trait.kind || result.trait?.key !== trait.key))
+      throw new Error(sbsI18n("swade-better-effects.UI.Thistraitisnolongeravailable_7ce5a73b4b"));
+  }
   const key = `${messageId}:${token.actor.uuid}`;
   const task = (saving.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
     if (result.payBenny) {
@@ -143,10 +148,13 @@ function oppositionData(message, defender, {source = message, targetNumber = opp
     defenderUuid: defender.uuid, whisper: [...message.whisper], blind: !!message.blind};
 }
 
+const opposedAttributes = () => Object.entries(CONFIG.SWADE.attributes).map(([key, data]) => ({key, name: game.i18n.localize(data.long)}));
+
 export async function openOpposedRoll(message, {targetUuid} = {}) {
   checkMessage(message, {opposed: true});
   const targets = opposedTargets(message, targetUuid);
   if (!targets.length) throw new Error(sbsI18n("swade-better-effects.UI.Youneedownershipofatarget_47268d7a99"));
+  if (targets.length === 1 && oppositionSource(message, targets[0].uuid)?.trait) return rollTargetOpposition(message, targets[0].uuid);
   const chooserKey = `${message.uuid}:${targetUuid ?? "all"}`;
   const existing = choosers.get(chooserKey);
   if (existing) { existing.bringToFront(); return existing; }
@@ -171,13 +179,18 @@ class OpposedRollChooser extends foundry.applications.api.HandlebarsApplicationM
     if (!targets.some(token => token.uuid === this.targetUuid)) this.targetUuid = targets[0]?.uuid;
     const token = targets.find(token => token.uuid === this.targetUuid), actor = token?.actor;
     const die = data => `d${data?.sides ?? 4}${data?.modifier ? Number(data.modifier) > 0 ? ` +${data.modifier}` : ` ${data.modifier}` : ""}`;
-    const attributes = Object.entries(CONFIG.SWADE.attributes).filter(([key]) => actor?.system.attributes?.[key]?.die)
-      .map(([key, data]) => ({key, name: game.i18n.localize(data.long), die: die(actor.system.attributes[key].die)}));
-    const skills = ["character", "npc"].includes(actor?.type) ? actor.items.filter(item => item.type === "skill")
+    const opposition = oppositionSource(this.message, token?.uuid);
+    const catalog = opposedAttributes();
+    const required = actor && requiredOpposedTrait(actor, opposition?.trait, catalog);
+    const attributes = catalog.filter(({key}) => actor?.system.attributes?.[key]?.die && (!required || required.kind === "attribute" && required.key === key))
+      .map(({key, name}) => ({key, name, die: die(actor.system.attributes[key].die)}));
+    const skills = ["character", "npc"].includes(actor?.type) ? actor.items.filter(item => item.type === "skill"
+      && (!required || required.kind === "skill" && required.key === item.id))
       .map(item => ({key: item.id, name: item.name, die: die(item.system.die)})).sort((a,b) => a.name.localeCompare(b.name)) : [];
+    if (required?.kind === "untrained") skills.push({...required, die: "d4 −2"});
     return {rootId: this.id, targets: targets.map(target => ({uuid: target.uuid, name: target.name})), multiple: targets.length > 1,
       selected: this.targetUuid, name: token?.name ?? sbsI18n("swade-better-effects.UI.Targetunavailable_06c6e81f76"),
-      tn: oppositionSource(this.message, token?.uuid)?.targetNumber, attributes, skills, query: this.query};
+      tn: opposition?.targetNumber, attributes, skills, query: this.query};
   }
   async _onRender(context, options) {
     await super._onRender(context, options);
@@ -206,12 +219,17 @@ export async function rollTargetOpposition(message, targetUuid, kind, key, payBe
   if (!token) throw new Error(sbsI18n("swade-better-effects.UI.Younolongerownthistarget_920bd490d1"));
   const opposition = oppositionSource(message, token.uuid);
   if (!opposition) throw new Error(sbsI18n("swade-better-effects.UI.TemplateOppositionUnavailable"));
-  const actor = token.actor, skill = kind === "skill" ? actor.items.get(key) : null;
-  if (kind === "skill" ? skill?.type !== "skill" : kind !== "attribute" || !actor.system.attributes?.[key]?.die) throw new Error(sbsI18n("swade-better-effects.UI.Thistraitisnolongeravailable_7ce5a73b4b"));
-  const name = skill?.name ?? game.i18n.localize(CONFIG.SWADE.attributes[key].long);
+  const actor = token.actor;
+  const required = requiredOpposedTrait(actor, opposition.trait, opposedAttributes());
+  if (required) ({kind, key} = required);
+  const skill = kind === "skill" ? actor.items.get(key) : null;
+  if (kind === "skill" ? skill?.type !== "skill" : kind === "attribute" ? !actor.system.attributes?.[key]?.die : required?.kind !== "untrained")
+    throw new Error(sbsI18n("swade-better-effects.UI.Thistraitisnolongeravailable_7ce5a73b4b"));
+  const name = required?.name ?? skill?.name ?? game.i18n.localize(CONFIG.SWADE.attributes[key].long);
   const sbeOpposition = {...oppositionData(message, token, opposition), inline: true, payBenny, trait: {kind, key, name}};
   const options = {sbeOpposition, sbsResistance: true, title: sbsI18n("swade-better-effects.UI.opposedrollTN_76a1ff5147", {p0: (name), p1: (sbeOpposition.targetNumber)}),
     flavour: `${foundry.utils.escapeHTML(name)} — opposed roll (TN ${sbeOpposition.targetNumber})`};
+  if (kind === "untrained") return actor.makeUnskilledAttempt({...options, effectFlags: [name, "untrained"]});
   return kind === "skill" ? actor.rollSkill(key, options) : actor.rollAttribute(key, options);
 }
 
@@ -307,6 +325,10 @@ function targetRows(message, context, {damageCard, damageActions, records, targe
         mode === "opposed" ? undefined : {run: rerun});
       const box = document.createElement("span"); box.className = "sbe-target-roll-box";
       control.before(box); box.append(control);
+      if (mode === "opposed" && requested?.trait) {
+        const trait = requiredOpposedTrait(token.actor, requested.trait, opposedAttributes());
+        control.dataset.tooltipText = `${label} · ${trait.name}`;
+      }
       if (!saved) continue;
       const tn = mode === "opposed" && !explicit ? sourceTN : saved.targetNumber;
       const outcome = opposedResult(saved.total, tn, saved.criticalFailure);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {templateOpposition} from "../scripts/template-opposition.mjs";
+import {requiredOpposedTrait, templateOpposition} from "../scripts/template-opposition.mjs";
 
 const caster = {id: "caster"};
 const defender = {id: "defender"};
@@ -32,4 +32,17 @@ test("a response cannot copy a private or blind casting TN to a wider audience",
   privateDamage.whisper = [defender.id];
   assert.equal(templateOpposition(privateDamage, "target", defender, resolve), cast);
   assert.equal(templateOpposition(privateDamage, "target", caster, resolve), null);
+});
+
+test("a required opposed trait survives a linked cast and resolves against each defender", () => {
+  const damage = makeDamage({castMessageId: "cast", trait: " Athletics "});
+  const cast = {source: {id: "cast", author: caster, whisper: []}, targetNumber: 8};
+  const request = templateOpposition(damage, "target", defender, () => cast);
+  assert.deepEqual(request, {...cast, trait: "Athletics"});
+  const attributes = [{key: "agility", name: "Agilité"}];
+  const actor = {items: [{type: "skill", id: "trained", name: "Athletics", system: {swid: "athletics"}}]};
+  assert.deepEqual(requiredOpposedTrait(actor, request.trait, attributes), {kind: "skill", key: "trained", name: "Athletics"});
+  assert.deepEqual(requiredOpposedTrait(actor, "Agilité", attributes), {kind: "attribute", key: "agility", name: "Agilité"});
+  assert.deepEqual(requiredOpposedTrait({items: []}, request.trait, attributes), {kind: "untrained", key: null, name: "Athletics"});
+  assert.equal(requiredOpposedTrait(actor, "", attributes), null);
 });
