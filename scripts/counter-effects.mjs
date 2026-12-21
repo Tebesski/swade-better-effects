@@ -154,14 +154,14 @@ export function registerCounterEffects() {
     const actor = effect.parent;
     if (actor?.documentName !== "Actor" || !manages(actor)) return;
     const combat = "swade-better-combat";
-    const combatHandlesDefeat = game.modules.get(combat)?.active && ["character", "npc"].includes(actor.type)
-      && !effect.flags?.[combat]?.stunCharge;
+    if (effect.flags?.[combat]?.stunCharge) return;
+    const combatHandlesDefeat = game.modules.get(combat)?.active && ["character", "npc"].includes(actor.type);
     void enqueue(actor, async current => {
       // SWADE's Defeated status also contributes Incapacitated.
       if (current.effects.some(entry => entry.active && entry.statuses.has(incapacitated) && !entry.statuses.has(defeated))) return;
-      // Better Combat deletes its own nonfatal Defeated effects in the same hook.
-      const ids = current.effects.filter(entry => entry.statuses.has(defeated) &&
-        !(combatHandlesDefeat && entry.flags?.[combat]?.incapacityDefeat && !entry.flags[combat].fatal)).map(entry => entry.id);
+      // Better Combat owns its defeat markers. Fatal ones survive recovery.
+      const ids = current.effects.filter(entry => entry.statuses.has(defeated) && !entry.flags?.[combat]?.fatal
+        && !(combatHandlesDefeat && entry.flags?.[combat]?.incapacityDefeat)).map(entry => entry.id);
       if (ids.length) await current.deleteEmbeddedDocuments("ActiveEffect", ids, {...internal});
     }).catch(report);
   }

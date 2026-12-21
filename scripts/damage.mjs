@@ -172,7 +172,7 @@ export class ConditionalDamageApplicator extends foundry.applications.api.Handle
       this.applying = false;
     }
   }
-  async takeDamage({automatic = false, onApplied} = {}) {
+  async takeDamage({automatic = false, onApplied, report = true} = {}) {
     if (!game.user.isGM || this.applying || !this.actor.isOwner || !this.readInputs()) return;
     this.evaluate(); this.applying = true;
     try {
@@ -219,7 +219,7 @@ export class ConditionalDamageApplicator extends foundry.applications.api.Handle
         if (uuid) await (await foundry.utils.fromUuid(uuid))?.draw();
       }
       Hooks.callAll("swadeTakeDamage", this.actor, context);
-      if (!combat) {
+      if (!combat && report) {
         const summary = await foundry.applications.handlebars.renderTemplate(`${TEMPLATE}/damage-result.hbs`, {name: this.actor.name, remaining, fullySoaked, shaken: !fullySoaked && result.status !== "none", sbe: this.values});
         await CONFIG.ChatMessage.documentClass.create({speaker: CONFIG.ChatMessage.documentClass.getSpeaker({actor: this.actor}), content: summary}, {messageMode: game.settings.get("core", "messageMode")});
       }
@@ -239,11 +239,11 @@ export class ConditionalDamageApplicator extends foundry.applications.api.Handle
   }
 }
 
-export async function applyAutomaticDamage(message, token, {onApplied} = {}) {
+export async function applyAutomaticDamage(message, token, {onApplied, report} = {}) {
   if (!game.user.isGM || !token?.actor?.isOwner) return false;
   const app = new ConditionalDamageApplicator({actor: token.actor, token, message, key: resolutionKey(message, token)});
   app.sbeApplications = hasDamageApplications(message);
-  return app.takeDamage({automatic: true, onApplied});
+  return app.takeDamage({automatic: true, onApplied, report});
 }
 
 export async function openDamageRequest({messageUuid, tokenUuid, rollData, inlineTargetUuid, templateDamageId}, {user = game.user} = {}) {
