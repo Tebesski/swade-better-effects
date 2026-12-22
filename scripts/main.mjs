@@ -5,7 +5,7 @@ import {normalizeFlag, normalizeFlags, testPredicate, resolveDamage, resolveTrai
 import {DocumentFlagsEditor, FlagLibrary, catalogFlags, documentFlags, injectFlagField, registerFlagHooks} from "./flags.mjs";
 import {EffectItemSheet, editEffectSource, initialTemplateEffect, initializeWizard, injectEditorButtons, openAegis} from "./editors.mjs";
 import {applyEffectTemplate, applyToSelected, collectRules, installConditionGate, installSheetDrops, registerCanvasDrops, wrapMethod} from "./effects.mjs";
-import {makeContext, messageContext, registerRollHooks, tagRoll, traitAdjustment} from "./roll-context.mjs";
+import {makeContext, messageContext, refreshPowerTrappings, registerRollHooks, tagRoll, traitAdjustment} from "./roll-context.mjs";
 import {applyAutomaticDamage, openDamageRequest, prepareDamage, renderDamageMessage, resolveMessageDamage} from "./damage.mjs";
 import {initializeSwadeTools} from "./swade-tools.mjs";
 import {installMapDialog} from "./map.mjs";
@@ -101,7 +101,7 @@ Hooks.once("setup", async () => {
   game.modules.get(MODULE_ID).api = Object.freeze({normalizeFlag, normalizeFlags, testPredicate, resolveDamage, collectRules, prepareDamage,
     openAegis, editEffectSource, applyEffectTemplate, applyToSelected, resolveMessageDamage, tagRoll, getFlags: documentFlags, catalogFlags, getRollContext: messageContext, resolveTrait, traitAdjustment,
     openFlagLibrary: () => new FlagLibrary().render({force: true}), openOpposedRoll, castingTraitOpposition, managesAttackRows, openRollRequest, openBoundRollRequest, openRollRequestLibrary, rollRequestedTrait,
-    buildRollRequest, configureRollRequest, generateRollRequest, postApplicationRequest, makeRollContext: makeContext, powerRollModifier, setPowerPreparation, effectCatalog, pickEffect,
+    buildRollRequest, configureRollRequest, generateRollRequest, postApplicationRequest, makeRollContext: makeContext, refreshPowerTrappings, powerRollModifier, setPowerPreparation, effectCatalog, pickEffect,
     saveTemplateDamage, inlineDamageMessage, rollInlineDamage, openCombatAbilities, snapshotItemApplications, runDefensiveApplications, activeVisorTint,
     filterSuppressedModifiers, applyAutomaticDamage, automaticDamageCardUpdates, recordDamageResolution, snapshotDamageFormulas, renderChatFlags,
     decorateEffectIcon, onEffectIconClick, removeLinkedDocument});

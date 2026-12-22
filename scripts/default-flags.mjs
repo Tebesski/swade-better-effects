@@ -58,7 +58,7 @@ function actionCardFlags(actor, token) {
   return [`card-${rank}`, category];
 }
 
-export function automaticFlags(doc, token) {
+export function automaticFlags(doc, token, {powerTrappings} = {}) {
   if (doc?.documentName === "ActiveEffect") return normalizeFlags([
     effectCounter(doc) === "wounds" ? "" : normalizeFlag(doc.name), effectLevelFlag(doc)
   ]);
@@ -72,7 +72,7 @@ export function automaticFlags(doc, token) {
       }
     }
     if (doc.type === "power") {
-      flags.push(normalizeFlag(doc.system?.arcane), ...normalizeFlags(doc.system?.trapping).map(name => `trapping-${name}`));
+      flags.push(normalizeFlag(doc.system?.arcane), ...normalizeFlags(powerTrappings ?? doc.system?.trapping).map(name => `trapping-${name}`));
     }
     globalThis.Hooks?.callAll("swadeBetterEffectsAutomaticFlags", doc, flags);
     return normalizeFlags(flags);
@@ -144,8 +144,8 @@ function equippedItemFlags(doc) {
   return flags;
 }
 
-function suppliedFlags(doc, token, equipment = []) {
-  let flags = normalizeFlags([...automaticFlags(doc, token), ...customFlags(doc), ...equipment]);
+function suppliedFlags(doc, token, equipment = [], options) {
+  let flags = normalizeFlags([...automaticFlags(doc, token, options), ...customFlags(doc), ...equipment]);
   if (isGear(doc)) {
     const state = equipmentFlags(doc)[0];
     flags = flags.filter(flag => !EQUIPMENT_FLAGS.includes(flag) || flag === state);
@@ -153,7 +153,7 @@ function suppliedFlags(doc, token, equipment = []) {
   return applyFlagChanges(flags, flagEffects(doc));
 }
 
-export function effectiveFlags(doc, token) {
+export function effectiveFlags(doc, token, options) {
   if (!doc) return [];
   const isActor = doc.documentName === "Actor";
   const resolving = isActor ? resolvingActorFlags : resolvingDocumentFlags;
@@ -161,11 +161,11 @@ export function effectiveFlags(doc, token) {
   // may construct another Actor for the same Token before publishing the first.
   const key = isActor ? doc.token ?? doc : doc;
   let flags;
-  if (resolving.has(key)) flags = suppliedFlags(doc, token);
+  if (resolving.has(key)) flags = suppliedFlags(doc, token, [], options);
   else {
     resolving.add(key);
     try {
-      flags = suppliedFlags(doc, token, equippedItemFlags(doc));
+      flags = suppliedFlags(doc, token, equippedItemFlags(doc), options);
       globalThis.Hooks?.callAll("swadeBetterEffectsDocumentFlags", doc, token, flags);
     }
     finally { resolving.delete(key); }

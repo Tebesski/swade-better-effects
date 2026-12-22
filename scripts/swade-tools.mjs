@@ -70,7 +70,7 @@ export async function initializeSwadeTools() {
       try { return original(damage); } finally { this.actor = actor; }
     });
     wrapMethod(CharRoll.prototype, "rollAtt", function (original, attribute, ...args) {
-      if (rollRestricted(this.actor, () => makeContext(this.actor, this.item, [], {kind: "trait", attribute}), this.item)) return null;
+      if (rollRestricted(this.actor, () => makeContext(this.actor, this.item, [], {kind: "trait", attribute, powerTrappings: this.sbpTrappings?.power}), this.item)) return null;
       this.sbeAttribute = attribute;
       this.addFlag("attribute", attribute);
       return original(attribute, ...args);
@@ -78,7 +78,7 @@ export async function initializeSwadeTools() {
     wrapMethod(CharRoll.prototype, "rollSkill", function (original, name, ...args) {
       if (rollRestricted(this.actor, () => {
         const skill = this.actor.items.find(item => item.type === "skill" && item.name === name);
-        const context = makeContext(this.actor, this.item, [], {kind: "trait", skill});
+        const context = makeContext(this.actor, this.item, [], {kind: "trait", skill, powerTrappings: this.sbpTrappings?.power});
         if (skill) context.skill.swid = skill.system.swid;
         return context;
       }, this.item)) return null;
@@ -94,7 +94,7 @@ export async function initializeSwadeTools() {
       const rangeTargets = String(this.usetarget ?? "").split(",").map(id => canvas.tokens?.get(id)?.document).filter(Boolean);
       const target = rangeTargets[0] ?? game.user.targets.first();
       const context = toolsModifierFlags(this, makeContext(this.actor, this.item, [], {kind: "trait", skill, attribute: this.sbeAttribute ?? skill?.system.attribute,
-        action: this.action, rangeTargets: rangeTargets.length ? rangeTargets : undefined}));
+        action: this.action, rangeTargets: rangeTargets.length ? rangeTargets : undefined, powerTrappings: this.sbpTrappings?.power}));
       const castingTargets = this.item?.type === "power" ? (rangeTargets.length ? rangeTargets
         : [...game.user.targets].map(token => token.document ?? token)) : undefined;
       if (castingTargets?.length) context.targetUuids = castingTargets.map(token => token.uuid);

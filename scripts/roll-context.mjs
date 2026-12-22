@@ -25,7 +25,7 @@ function actorToken(actor) {
 export function makeContext(actor, item, flags = [], options = {}) {
   const token = options.token?.document ?? options.token ?? actorToken(actor);
   const attackerFlags = normalizeFlags([...documentFlags(actor, token), ...documentFlags(token)]);
-  const itemFlags = documentFlags(item);
+  const itemFlags = documentFlags(item, undefined, options);
   const {rules: attackerRules, notes: attackerNotes, levelFlags} = collectRollEffects(actor, item, attackerFlags);
   const context = {version: 1, hasRoll: true, roll: normalizeFlags([...flags, ...attackerFlags, ...itemFlags, ...levelFlags, actionNameFlag(item, options), ...rollCategoryFlags(item, options)]), attacker: attackerFlags, item: itemFlags,
     attribute: options.attribute ?? options.skill?.system?.attribute, rollType: options.kind ?? "damage",
@@ -66,9 +66,14 @@ export function snapshotRollNotes(context, message) {
 
 const nativeDamage = new WeakMap();
 const inlineDamageTerms = new WeakMap();
+const traitTrappings = new WeakMap();
 
-export function tagRoll(roll, flags, {actor, item, token, targetUuids, deferDamage = false, inlineDamage = false, action, flavour, modifiers, calledShot} = {}) {
-  const context = withCalledShotFlags(withModifierFlags(makeContext(actor, item, flags, {token, action, flavour}), modifiers), calledShot);
+export function refreshPowerTrappings(roll, modifiers, trappings) {
+  return traitTrappings.get(roll)?.(modifiers, trappings);
+}
+
+export function tagRoll(roll, flags, {actor, item, token, targetUuids, deferDamage = false, inlineDamage = false, action, flavour, modifiers, calledShot, powerTrappings} = {}) {
+  const context = withCalledShotFlags(withModifierFlags(makeContext(actor, item, flags, {token, action, flavour, powerTrappings}), modifiers), calledShot);
   context.rollType = "damage";
   if (inlineDamage) context.inlineDamage = true;
   if (targetUuids) context.targetUuids = targetUuids;
@@ -245,7 +250,7 @@ export function registerRollHooks() {
       modifiers.splice(0, modifiers.length, ...inlineDamageModifiers(modifiers));
     }
     tagRoll(roll, options?.effectFlags ?? [], {actor, item, modifiers, action: options?.sbsTargetingAction ?? options?.action, flavour: options?.flavour, deferDamage: true, inlineDamage: !!targetUuid,
-      calledShot: options?.["swade-better-called-shots"], targetUuids: targetUuid ? [targetUuid] : undefined});
+      calledShot: options?.["swade-better-called-shots"], targetUuids: targetUuid ? [targetUuid] : undefined, powerTrappings: options?.sbpPowerTrappings});
     if (targetUuid && roll.terms[0]) {
       inlineDamageTerms.set(roll.terms[0], roll.terms.length);
     }
@@ -256,11 +261,12 @@ export function registerRollHooks() {
     if (modifiers.some(mod => mod.label === "SWADE.GangUp" || mod.label === game.i18n.localize("SWADE.GangUp"))) flags.push("gang-up");
     const tokenUuid = options.sbeOpposition?.defenderUuid ?? options.sbeResponse?.defenderUuid ?? options.sbeRequest?.tokenUuid ?? options.sbeLingeringSource?.tokenUuid;
     const defender = tokenUuid ? foundry.utils.fromUuidSync(tokenUuid) : null;
-    const context = withOpposition(withModifierFlags(makeContext(actor, options.item, flags, {kind: "trait", token: defender, skill: isAttribute ? null : skillOrAttribute,
+    const makeTraitContext = (mods, powerTrappings) => withOpposition(withModifierFlags(makeContext(actor, options.item, flags, {kind: "trait", token: defender, skill: isAttribute ? null : skillOrAttribute,
       attribute: isAttribute ? skillOrAttribute : skillOrAttribute.system.attribute, action: options.sbsTargetingAction ?? options.action,
-      flavour: options.flavour, recoil: options.betterCombatRecoil !== undefined,
+      flavour: options.flavour, recoil: options.betterCombatRecoil !== undefined, powerTrappings,
       rangeAttack: !options.sbeRequest && !options.sbeOpposition && !options.sbeResponse && !options.sbsResistance
-        && !options.betterCombatPoweredResistance && !options.sbeLingeringSource}), modifiers), options.sbeOpposition);
+        && !options.betterCombatPoweredResistance && !options.sbeLingeringSource}), mods), options.sbeOpposition);
+    const context = makeTraitContext(modifiers, options.sbpPowerTrappings);
     if (options.sbeRequest) { context.request = structuredClone(options.sbeRequest); roll.targetNumber = options.sbeRequest.targetNumber; }
     if (options.sbeResponse) { context.response = structuredClone(options.sbeResponse); roll.targetNumber = options.sbeResponse.targetNumber; }
     if (options.sbsResistance || options.betterCombatPoweredResistance || options.sbeLingeringSource
@@ -295,6 +301,30 @@ export function registerRollHooks() {
     context.traitApplied = result.value;
     context.traitTargetUuid = target?.uuid ?? null;
     setRollContext(roll, context);
+    if (!options.suppressChat && castingTargets && !context.resistance) {
+      let applied = result.applied;
+      const ignored = new Map();
+      traitTrappings.set(roll, (mods, trappings) => {
+        const previous = new Set(applied);
+        const baseMods = mods.filter(mod => !previous.has(mod));
+        const next = makeTraitContext(baseMods, trappings);
+        next.targetUuids = context.targetUuids;
+        next.traitTargetUuid = context.traitTargetUuid;
+        const adjustment = traitAdjustment(next, target, {castingTargets});
+        next.traitApplied = adjustment.value;
+        const key = mod => JSON.stringify({...mod, ignore: undefined});
+        for (const mod of applied) ignored.set(key(mod), mod.ignore);
+        const unchanged = applied.length === adjustment.applied.length
+          && applied.every((mod, index) => key(mod) === key(adjustment.applied[index]));
+        if (!unchanged) {
+          applied = adjustment.applied;
+          for (const mod of applied) if (ignored.has(key(mod))) mod.ignore = ignored.get(key(mod));
+          mods.splice(0, mods.length, ...baseMods, ...applied);
+        }
+        setRollContext(roll, next);
+        return !unchanged;
+      });
+    }
   };
   Hooks.on("swadePreRollSkill", (actor, skill, roll, modifiers, options) => trait(actor, skill, roll, modifiers, options, false));
   Hooks.on("swadePreRollAttribute", (actor, attribute, roll, modifiers, options) => trait(actor, attribute, roll, modifiers, options, true));

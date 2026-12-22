@@ -44,15 +44,34 @@ function checkRestrictions(actor, contextOrFactory, item) {
 }
 
 export function installRestrictions() {
+  const castSkills = new WeakMap();
   const trait = (actor, selected, _roll, _modifiers, options = {}) => {
     const skill = typeof selected === "string" ? null : selected;
+    if (!options.suppressChat && game.modules.get("swade-better-powers")?.api?.canEditCastTrappings?.(actor, options)) {
+      castSkills.set(_roll, skill);
+      return;
+    }
     const context = _roll.options?.[MODULE_ID] ?? makeContext(actor, options.item, options.effectFlags ?? [], {kind: "trait", skill, attribute: skill?.system.attribute ?? selected});
     if (skill) context.skill.swid = skill.system.swid;
     if (rollRestricted(actor, context, options.item)) return false;
   };
   Hooks.on("swadePreRollAttribute", trait); Hooks.on("swadePreRollSkill", trait);
+  wrapMethod(game.swade.RollDialog.prototype, "_onSubmitForm", function (original, formConfig, event) {
+    const {roll, actor, item} = this.ctx;
+    if (castSkills.has(roll)) {
+      const context = roll.options[MODULE_ID];
+      const skill = castSkills.get(roll);
+      if (context?.skill && skill) context.skill.swid = skill.system.swid;
+      if (context && rollRestricted(actor, context, item)) {
+        event.preventDefault();
+        return;
+      }
+    }
+    return original(formConfig, event);
+  });
   wrapMethod(CONFIG.Item.documentClass.prototype, "rollDamage", function (original, options = {}) {
-    if (rollRestricted(this.actor, () => makeContext(this.actor, this, options.effectFlags ?? [], {kind: "damage"}), this)) return null;
+    if (rollRestricted(this.actor, () => makeContext(this.actor, this, options.effectFlags ?? [],
+      {kind: "damage", powerTrappings: options.sbpPowerTrappings}), this)) return null;
     return original(options);
   });
 }
