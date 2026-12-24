@@ -274,7 +274,9 @@ export async function openDamageRequest({messageUuid, tokenUuid, rollData, inlin
     const result = await vehicleDamage(actor, {message, total: baseDamage(message), ap: damageAP(message), heavyWeapon: damageIsHeavyWeapon(message)}, token);
     if (result) {
       await recordDamageResolution(message, token, result.hit ? "damaged" : "none");
-      if (rollData?.applications ?? hasDamageApplications(message)) await damageApplied(message, token, {wounds: result.wounds, shaken: false});
+      const applied = {wounds: result.wounds, shaken: false};
+      await game.modules.get("swade-better-combat")?.api?.poweredAfterDamage?.(message, token, {...applied, id: resolutionKey(message, token)});
+      if (rollData?.applications ?? hasDamageApplications(message)) await damageApplied(message, token, applied);
     }
     return {opened: !!result};
   }

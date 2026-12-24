@@ -58,7 +58,8 @@ function actionCardFlags(actor, token) {
   return [`card-${rank}`, category];
 }
 
-export function automaticFlags(doc, token, {powerTrappings} = {}) {
+export function automaticFlags(doc, token, options = {}) {
+  const {powerTrappings} = options;
   if (doc?.documentName === "ActiveEffect") return normalizeFlags([
     effectCounter(doc) === "wounds" ? "" : normalizeFlag(doc.name), effectLevelFlag(doc)
   ]);
@@ -74,7 +75,7 @@ export function automaticFlags(doc, token, {powerTrappings} = {}) {
     if (doc.type === "power") {
       flags.push(normalizeFlag(doc.system?.arcane), ...normalizeFlags(powerTrappings ?? doc.system?.trapping).map(name => `trapping-${name}`));
     }
-    globalThis.Hooks?.callAll("swadeBetterEffectsAutomaticFlags", doc, flags);
+    globalThis.Hooks?.callAll("swadeBetterEffectsAutomaticFlags", doc, flags, options);
     return normalizeFlags(flags);
   }
   if (doc?.documentName !== "Actor") return [];
