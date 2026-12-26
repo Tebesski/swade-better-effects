@@ -8,6 +8,32 @@ const basic = {name: "Arcane Resistance", system: {swid: "arcane-resistance"}};
 const improved = {name: "Improved Arcane Resistance", system: {swid: "improved-arcane-resistance"}};
 const actor = (...edge) => ({itemTypes: {edge}});
 
+test("Improved Arcane Resistance reduces only the enchanted portion of an ordinary weapon", () => {
+  for (const [item, expected] of [[["weapon"], -2], [["weapon", "magic"], -4]]) {
+    const rules = [];
+    appendArcaneResistanceDamage({item, magicalDamageBonus: 2}, actor(improved), rules);
+    assert.deepEqual(rules.map(rule => rule.value), [expected]);
+  }
+});
+
+test("friendly and hostile recipients with the same Edge need different adjustments", () => {
+  const ally = {uuid: "Token.ally", disposition: 1, actor: actor(improved)};
+  const enemy = {uuid: "Token.enemy", disposition: -1, actor: actor(improved)};
+  const context = {rollType: "trait", roll: ["power"], sourceDisposition: 1};
+  snapshotArcaneProtection(context, [ally, enemy]);
+  assert.ok(deferArcaneResistance([ally, enemy], context));
+  enemy.actor.itemTypes.edge = [];
+  for (const [token, expected] of [[ally, 0], [enemy, -4]]) {
+    const result = {value: 0, applied: []};
+    applyArcaneResistanceToTrait(context, token.actor, result, token);
+    assert.equal(result.value, expected);
+  }
+  const friendly = {rollType: "trait", roll: ["power"], item: ["friendly-power"]};
+  const result = {value: 0, applied: []};
+  applyArcaneResistanceToTrait(friendly, actor(basic), result);
+  assert.equal(result.value, 0);
+});
+
 test("Arcane Resistance defers mixed casting targets to their individual results in either order", () => {
   const resistant = {actor: actor(basic)}, unprotected = {actor: actor()}, stronger = {actor: actor(improved)};
   assert.equal(deferArcaneResistance([resistant]), false);
@@ -79,7 +105,7 @@ test("checks a cast against the protection in place when its targets were rolled
   const protectedToken = {uuid: "Scene.test.Token.a", disposition: 1, actor: {effects: [active]}};
   const otherToken = {uuid: "Scene.test.Token.b", disposition: 1, actor: {effects: []}};
   const context = {rollType: "trait", roll: ["power"], sourceDisposition: -1};
-  snapshotArcaneProtection(context, [protectedToken, otherToken]);
+  snapshotArcaneProtection(context, [{document: protectedToken}, otherToken]);
   protectedToken.actor.effects = [];
   otherToken.actor.effects = [active];
   for (const [token, value] of [[protectedToken, -4], [otherToken, 0]]) {

@@ -98,7 +98,7 @@ Hooks.once("setup", async () => {
   Hooks.on("renderActiveEffectWizard", app => {
     if (app.constructor === NativeWizard && app.document?.isOwner) { app.close(); openAegis(app.document); }
   });
-  game.modules.get(MODULE_ID).api = Object.freeze({normalizeFlag, normalizeFlags, testPredicate, resolveDamage, collectRules, prepareDamage,
+  game.modules.get(MODULE_ID).api = Object.freeze({supportsWeaponDamageRules: true, normalizeFlag, normalizeFlags, testPredicate, resolveDamage, collectRules, prepareDamage,
     openAegis, editEffectSource, applyEffectTemplate, applyToSelected, resolveMessageDamage, tagRoll, getFlags: documentFlags, catalogFlags, getRollContext: messageContext, resolveTrait, traitAdjustment,
     openFlagLibrary: () => new FlagLibrary().render({force: true}), openOpposedRoll, castingTraitOpposition, managesAttackRows, openRollRequest, openBoundRollRequest, openRollRequestLibrary, rollRequestedTrait,
     buildRollRequest, configureRollRequest, generateRollRequest, postApplicationRequest, makeRollContext: makeContext, refreshPowerTrappings, powerRollModifier, setPowerPreparation, effectCatalog, pickEffect,

@@ -1,11 +1,11 @@
 import {t as sbsI18n, a as sbsI18nAttribute} from "./i18n.mjs";
-import {isBasicSwadePack} from "../../swade-better-setting/scripts/compendium-sources.mjs";
 import {EFFECT_TYPE, MODULE_ID} from "./constants.mjs";
 import {canSeeEffect} from "./visibility.mjs";
 
 const FILTER = "effectPickerSources";
 const esc = value => foundry.utils.escapeHTML(String(value ?? ""));
-const packs = () => game.packs.filter(pack => pack.visible && pack.documentName === "Item" && !isBasicSwadePack(pack));
+const setting = () => game.modules.get("swade-better-setting")?.api;
+const packs = () => game.packs.filter(pack => pack.visible && pack.documentName === "Item" && !setting()?.isBasicSwadePack?.(pack));
 
 export function registerEffectPicker() {
   game.settings.register(MODULE_ID, FILTER, {scope: "user", config: false, type: Object, default: {}});
@@ -35,12 +35,15 @@ export async function effectCatalog() {
     }
     for (const item of actor.items) addItem(item, `${actor.name} · Item effects`);
   }
-  const indexed = await Promise.allSettled(packs().map(async pack => {
-    const index = await pack.getIndex({fields: ["type", "effects"]});
-    for (const item of index) addItem(item, pack.title, pack.collection, `Compendium.${pack.collection}.Item.${item._id}`);
-  }));
-  for (const result of indexed) if (result.status === "rejected") console.warn(`${MODULE_ID} | Could not index an effect pack`, result.reason);
-  return [...new Map(entries.map(entry => [entry.value, entry])).values()]
+  const sources = packs(), fields = ["type", "effects"];
+  const indexed = await (setting()?.readPackIndexes?.(sources, fields) ?? Promise.allSettled(sources.map(pack => pack.getIndex({fields}))));
+  for (const [i, result] of indexed.entries()) {
+    const pack = sources[i];
+    if (result.status === "rejected") console.warn(`${MODULE_ID} | Could not index ${pack.collection}`, result.reason);
+    else for (const item of result.value) addItem(item, pack.title, pack.collection, `Compendium.${pack.collection}.Item.${item._id}`);
+  }
+  const preferred = setting()?.preferredBookRows?.(entries, "effect") ?? entries;
+  return [...new Map(preferred.map(entry => [entry.value, entry])).values()]
     .sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name));
 }
 

@@ -113,7 +113,7 @@ export function damageSource(message, context = messageContext(message)) {
 export function inlineDamageOptions(message, action, preview = false, item = damageSource(message), targetUuid) {
   if (!item) return null;
   const powers = game.modules.get("swade-better-powers")?.api;
-  const projected = item.type === "power" && powers?.getPowerDamageOptions?.(message, {action, preview});
+  const projected = item.type === "power" && powers?.getPowerDamageOptions?.(message, {action, preview, manual: true});
   const variant = item.system.actions?.additional?.[action];
   const base = variant?.type === "damage" && variant.override || item.system.damage;
   if (projected?.hasDamage) return projected;

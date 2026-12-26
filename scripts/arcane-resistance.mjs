@@ -21,10 +21,27 @@ function resistance(actor) {
   return edge && {edge, rank};
 }
 
-export function deferArcaneResistance(targets) {
+function castingResistance(context, token, actor) {
+  const uuid = (token?.document ?? token)?.uuid;
+  if (context?.arcaneResistance && uuid) return context.arcaneResistance[uuid];
+  const entry = resistance(actor);
+  if (!entry) return;
+  if (context) {
+    const disposition = (token?.document ?? token)?.disposition;
+    // Unknown dispositions can occur on old cards. Preserve their original
+    // behaviour unless a trapping or the caster clearly establishes intent.
+    if (!hostilePower(context, token, actor) && (context.actorUuid && context.actorUuid === actor?.uuid
+      || context.item?.includes("friendly-power") || context.roll?.includes("friendly-power") && !context.attacker?.includes("friendly-power")
+      || disposition != null && (context.sourceDisposition != null || context.tokenUuid))) return;
+  }
+  return {label: entry.edge.name, value: -entry.rank};
+}
+
+export function deferArcaneResistance(targets, context) {
   if (targets.length < 2) return false;
-  const rank = resistance(targets[0].actor)?.rank;
-  return targets.slice(1).some(target => resistance(target.actor)?.rank !== rank);
+  const penalty = target => castingResistance(context, target, target.actor)?.value;
+  const first = penalty(targets[0]);
+  return targets.some(target => penalty(target) !== first);
 }
 
 function hostilePower(context, token, actor) {
@@ -55,22 +72,26 @@ function casting(context) {
 export function snapshotArcaneProtection(context, targets) {
   if (!casting(context)) return;
   context.arcaneProtection = {};
-  for (const token of targets) {
+  delete context.arcaneResistance;
+  const resistances = {};
+  for (const target of targets) {
+    const token = target.document ?? target;
+    const edge = castingResistance(context, token, token.actor);
+    if (edge && token.uuid) resistances[token.uuid] = edge;
     const effect = protection(context, token, token.actor);
     if (effect && token.uuid) {
       context.arcaneProtection[token.uuid] = {label: effect.name, value: -effect.flags[powers].arcaneProtection};
     }
   }
+  context.arcaneResistance = resistances;
 }
 
-export function applyArcaneResistanceToTrait(context, actor, result) {
-  // Resistance is for casts targeting this actor, including allied casts.
-  // A defense, maintenance request or opposed roll is a separate roll.
+export function applyArcaneResistanceToTrait(context, actor, result, token) {
   if (!casting(context)) return;
-  const eligible = resistance(actor);
-  if (!eligible || result.applied.some(mod => existingResistance(mod.label, eligible.edge))) return;
-  result.value -= eligible.rank;
-  result.applied.push({label: eligible.edge.name, value: -eligible.rank});
+  const eligible = castingResistance(context, token, actor);
+  if (!eligible || result.applied.some(mod => existingResistance(mod.label, {name: eligible.label}))) return;
+  result.value += eligible.value;
+  result.applied.push({...eligible});
 }
 
 export function applyArcaneProtectionToTrait(context, token, actor, result) {
@@ -95,9 +116,11 @@ export function appendArcaneProtectionDamage(context, token, actor, rules) {
 export function appendArcaneResistanceDamage(context, actor, rules) {
   const flags = context.roll ?? [];
   const sourceFlag = flag => context.item?.includes(flag) || flags.includes(flag) && !context.attacker?.includes(flag);
-  if (sourceFlag("mundane") || !["power", "magic", "magical", "arcane-damage"].some(sourceFlag)) return;
+  const magic = ["power", "magic", "magical", "arcane-damage"].some(sourceFlag);
+  const bonus = context.magicalDamageBonus;
+  if (sourceFlag("mundane") || !magic && !(Number.isFinite(bonus) && bonus > 0)) return;
   const eligible = resistance(actor);
   if (!eligible || rules.some(rule => ["incoming-damage", "resistance", "target-roll:damage", "target-roll:targetDamage"].includes(rule.selector)
     && existingResistance(rule.label, eligible.edge))) return;
-  rules.push({selector: "incoming-damage", type: "add", value: -eligible.rank, label: eligible.edge.name});
+  rules.push({selector: "incoming-damage", type: "add", value: magic ? -eligible.rank : -Math.min(eligible.rank, bonus), label: eligible.edge.name});
 }

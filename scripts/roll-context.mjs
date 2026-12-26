@@ -42,7 +42,7 @@ export function makeContext(actor, item, flags = [], options = {}) {
     context.attackRanges = ranges;
     context.roll = normalizeFlags([...context.roll.filter(flag => !ATTACK_RANGE_FLAGS.includes(flag)), ranges[0].flag]);
   }
-  Hooks.callAll("swadeBetterEffectsRollContext", context);
+  Hooks.callAll("swadeBetterEffectsRollContext", context, actor, item);
   return context;
 }
 
@@ -115,7 +115,7 @@ export function traitAdjustment(context, token, {includeDefender = true, casting
   if (roll !== context.roll) context = {...context, roll};
   const result = resolveTrait({context: {...context, target}, attackerRules: context.attackerRules ?? [],
     defenderRules: includeDefender ? collectRules(actor, undefined, target) : []});
-  if (context.roll?.includes("power") && (!castingTargets || !deferArcaneResistance(castingTargets))) applyArcaneResistanceToTrait(context, actor, result);
+  if (context.roll?.includes("power") && (!castingTargets || !deferArcaneResistance(castingTargets, context))) applyArcaneResistanceToTrait(context, actor, result, token);
   if (!castingTargets || castingTargets.length < 2) applyArcaneProtectionToTrait(context, token, actor, result);
   Hooks.callAll("swadeBetterEffectsTraitAdjustment", context, token, result);
   return result;
