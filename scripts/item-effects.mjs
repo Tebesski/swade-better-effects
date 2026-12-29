@@ -1,6 +1,6 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {ADD_ITEM_KEY, EFFECT_TYPE, MODULE_ID} from "./constants.mjs";
-import {conditionsValid, effectApplicationData} from "./effects.mjs";
+import {effectConditions, effectApplicationData} from "./effects.mjs";
 import {hasCondition, needsContext, testPredicate} from "./rules.mjs";
 import {documentFlags} from "./flags.mjs";
 import {withSuppressionScope} from "./flag-changes.mjs";
@@ -62,12 +62,12 @@ async function dismissGrantSources(grant, sources) {
 
 function itemGrants(effect, ownerFlags) {
   const changes = effect._source.system.changes;
-  if (!effect.active || !conditionsValid(effect)) return [];
-  const conditions = effect.getFlag(MODULE_ID, "conditions") ?? [];
+  if (!effect.active) return [];
+  const conditions = effectConditions(effect);
   const dismissed = effect.getFlag(MODULE_ID, DISMISSED) ?? [];
   return changes
     .filter((change, index) => {
-      if (change.key !== ADD_ITEM_KEY || change.type !== "add") return false;
+      if (change.key !== ADD_ITEM_KEY || change.type !== "add" || conditions[index] === null) return false;
       const predicate = conditions[index]?.predicate;
       return !hasCondition(predicate) || !needsContext(predicate) && testPredicate(predicate, {actor: ownerFlags()});
     })

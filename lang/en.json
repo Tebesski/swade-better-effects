@@ -1,4 +1,29 @@
 {
+  "SBE.FlagBadges.Add": "Add a flag",
+  "SBE.FlagBadges.Edit": "Edit {flag}",
+  "SBE.FlagBadges.Remove": "Remove {flag}",
+  "SBE.DamageTypes.Pick": "Choose damage types",
+  "SBE.DamageTypes.Search": "Search damage types",
+  "SBE.DamageTypes.Rule": "Damage Type",
+  "SBE.DamageTypes.InvalidRule": "Choose at least one damage type or enter damage type flags such as damage-fire.",
+  "SBE.DamageTypes.Define": "Define a damage type…",
+  "SBE.DamageTypes.Custom": "Custom Damage Types",
+  "SBE.DamageTypes.InvalidName": "Use a name containing letters or digits so Better Effects can generate its flag.",
+  "SBE.RuleBindingNeedsReview": "This change no longer matches its saved conditions. Review the conditions to enable the rule.",
+  "SBE.ReviewRules": "Review changed rules",
+  "SBE.ConfirmRuleReview": "Save the conditions currently shown for the flagged rows? A row with an empty Conditions list will run unconditionally.",
+  "SBE.BlockedEffect": "{name} is immune to {effect}{flags}. The effect was blocked.",
+  "SBE.ImmuneToDamage": "{name} is immune to this damage{flags}.",
+  "SBE.PrivateDamageHistory": "Better Effects Damage History",
+  "SBE.TargetFlagsAtResolution": "Target flags at last damage resolution",
+  "SBE.CurrentTargetFlags": "Current target flags",
+  "SBE.DamageHistoryUnavailable": "Damage was applied, but Better Effects could not save the private resolution details.",
+  "SBE.RollFlagsRule": "Grant Roll Flags",
+  "SBE.OpposingRollFlags": "Opposing roll flags",
+  "SBE.RevertLingeringDamageFirst": "Undo the applied damage before rerolling this result.",
+  "SBE.RevertLingeringDamage": "Undo damage",
+  "SBE.InvalidRollFlagsRule": "Enter the flags to grant. Conditions can check the roll, item or attacker.",
+  "SBE.DamageTypes.PackConflict": "The world already has a non-journal compendium named damage-types. Choose a different compendium name for it before defining a custom damage type.",
   "TYPES": {
     "Item": {
       "swade-better-effects": {
@@ -7,6 +32,31 @@
     }
   },
   "SBE": {
+    "Regeneration": {
+      "Name": "Regeneration",
+      "Configure": "Configure Regeneration",
+      "Modifier": "Vigor roll modifier",
+      "RemoveShaken": "Remove Shaken on a success",
+      "WhileIncapacitated": "Roll while Incapacitated",
+      "SuppressionFlags": "Suppressing damage flags",
+      "SuppressionDuration": "Suppression duration",
+      "FlagHint": "Any matching damage flag suppresses Regeneration. Separate flags with commas. Wildcards are supported.",
+      "Rounds": "Rounds",
+      "Minutes": "Minutes",
+      "Hours": "Hours",
+      "Suppressed": "Regeneration Suppressed",
+      "Invalid": "Enter a whole-number Vigor modifier and a suppression duration of at least 1."
+    },
+    "EffectPickerMore": "Show more effects",
+    "DefenseFlags": {
+      "Label": "Incoming damage flags",
+      "Required": "Enter at least one incoming damage flag or keep an existing condition."
+    },
+    "ObjectStats": {
+      "Integrity": "Integrity",
+      "Hardness": "Hardness",
+      "OwnerFlagsOnly": "Integrity and Hardness conditions must use effect owner flags."
+    },
     "WoundedEffect": "Wounded",
     "FatiguedEffect": "Fatigued",
     "CounterUnavailable": "{actor} has no counter for {counter}.",
@@ -281,7 +331,6 @@
       "Appliedtoactors_4a36d27849": "Applied {p0} to {p1} actor(s).",
       "BetterEffectsFlagLibrary_8a99e82656": "Better Effects — Flag Library",
       "BetterEffectsFlags_46fc7f00ea": "Better Effects — Flags",
-      "Flagactivation_a373ed66cc": "Flag activation",
       "DropanaccessibleActiveEffector_1271ff1384": "Drop an accessible Active Effect or an item containing effects.",
       "mustbeawholenumberof_06d27866ae": "{p0} must be a whole number of at least {p1}.",
       "Enteravaliddamageformulasuch_fab5161a95": "Enter a valid damage formula, such as 1d6x+2.",
@@ -416,8 +465,6 @@
       "armor_20b8dcbee4": "armor)",
       "Norollflags_301d34a00a": "No roll flags",
       "Noconditionalmodifiersmatched_cf695565fc": "No conditional modifiers matched.",
-      "Whenequipped_0a55e11457": "When equipped",
-      "Whencarried_e24f4b1e5f": "When carried",
       "Saveflags_257be82b53": "Save flags",
       "Applyeffect_4b92049abb": "Apply effect",
       "Cleareffect_6046380ef9": "Clear effect",

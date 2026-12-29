@@ -179,6 +179,12 @@
 .sbe-aegis .sbe-change > input[type="hidden"] { display: none; }
 .sbe-aegis .sbe-special-change > .type[hidden] { display: none; }
 .sbe-aegis .sbe-special-change > .value, .sbe-aegis .sbe-item-reference { grid-column: 2 / 4; align-self: end; }
+.sbe-aegis .sbe-damage-type-field { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.sbe-aegis .sbe-defense-amount:not([type="hidden"]) { flex: 0 0 65px; width: 65px; }
+.sbe-aegis .sbe-defense-flags { flex: 1 1 0; min-width: 0; }
+.sbe-damage-type-options { display: grid; align-content: start; gap: 4px; max-height: min(360px, 55vh); overflow: auto; }
+.sbe-damage-type-options label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.sbe-damage-type-options label[hidden] { display: none; }
 .sbe-aegis .sbe-special-change > .change-controls { grid-column: 4; grid-row: 1; align-self: start; }
 .sbe-aegis .sbe-item-reference { display: grid; gap: 4px; }
 .sbe-aegis .sbe-item-reference a:not([hidden]) { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
@@ -258,12 +264,56 @@
 .sbe-aegis .sbe-condition-actions { margin-top: 4px; gap: 4px; }
 .sbe-aegis .sbe-condition-actions > button { flex: 0 0 auto; font-size: 11px !important; min-height: 24px !important; height: 24px !important; }
 
-.sbe-tags-field { display: flex !important; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; min-width: 0; margin: 8px 0; padding-inline: 0 !important; }
+.sbe-tags-field { display: flex !important; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; min-width: 0; margin: 8px 0; }
+.sbe-tags-field:not(:where(.swade-item-sheet .properties .sbe-tags-field)) { padding-inline: 0 !important; }
 .sbe-tags-field > label { flex: 0 0 auto !important; width: auto !important; min-width: 34px; }
 .sbe-tags-field .form-fields { display: flex; flex-wrap: nowrap !important; flex: 1 1 280px !important; min-width: 0; gap: 6px; }
 .sbe-tags-field input { flex: 1 1 180px !important; width: 100% !important; min-width: 130px !important; text-align: left !important; }
-.sbe-tags-field:has(select) input { flex-basis: 0 !important; min-width: 110px !important; }
-.sbe-tags-field select { flex: 0 0 auto !important; width: 11em !important; min-width: 170px !important; max-width: none !important; }
+.sbe-tags-field:has(.sbe-flag-badge-field) > label { flex-basis: 100% !important; }
+.sbe-tags-field:has(.sbe-flag-badge-field) > .form-fields { flex-basis: 100% !important; }
+.sbe-flag-badge-field { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
+.sbe-flag-badges { display: flex; flex: 0 0 100%; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.sbe-flag-badges:empty { display: none; }
+.sbe-flag-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0 3px;
+  border: 1px solid var(--color-border, currentColor);
+  border-radius: 5px;
+  background: var(--input-background-color, transparent);
+  font-size: var(--font-size-13);
+  overflow-wrap: anywhere;
+}
+.sbe-flag-badge.editing { outline: 1px solid currentColor; }
+.sbe-flag-badge > button {
+  min-width: 0;
+  min-height: 22px;
+  height: auto;
+  padding: 0 3px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.sbe-flag-badge > .sbe-flag-badge-remove { flex: none; }
+.sbe-flag-badge > input.sbe-flag-badge-editor {
+  field-sizing: content;
+  flex: 1 1 auto !important;
+  width: auto !important;
+  min-width: 4ch !important;
+  height: 22px;
+  padding: 0 3px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+}
+.sbe-flag-badge-field > input[type="text"] { flex: 1 1 0 !important; width: auto !important; min-width: 0 !important; }
+.sbe-flag-badge-field > button.icon { flex: none; width: var(--input-height); height: var(--input-height); }
 .sheet-header .sbe-tags-field { flex: 0 0 100%; }
 .sbe-effect-picker { display: grid; gap: 8px; }
 .sbe-effect-sources, .sbe-effect-picker-results { display: grid; align-content: start; overflow: auto; gap: 4px; }

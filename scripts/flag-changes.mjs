@@ -1,4 +1,4 @@
-import {changeSignature, flagMatcher, hasCondition, normalizeFlag, normalizeFlags, normalizePattern} from "./rules.mjs";
+import {bindConditions, flagMatcher, hasCondition, normalizeFlag, normalizeFlags, normalizePattern} from "./rules.mjs";
 import {SUPPRESS_KEY} from "./constants.mjs";
 import {effectLevelFlag} from "./effect-levels.mjs";
 import {effectCounter} from "./counter-data.mjs";
@@ -25,6 +25,13 @@ export function scopedSuppression(actor, compute) {
   return state ? state.suppressed ??= compute() : compute();
 }
 
+export function scopedModifierSuppression(actor, compute) {
+  const state = suppressionScopes.get(actor);
+  if (!state) return compute();
+  if (!Object.hasOwn(state, "modifierMatcher")) state.modifierMatcher = compute();
+  return state.modifierMatcher;
+}
+
 export function effectFlags(effect) {
   const data = effect.flags?.[scope] ?? {};
   const excluded = new Set(normalizeFlags(data.excludedTags));
@@ -39,9 +46,9 @@ function available(effect) {
 function flagChanges(effect) {
   const changes = effect._source?.system?.changes ?? effect.system?.changes ?? [];
   if (!changes.some(change => change.key === MODIFY_FLAG_KEY || change.key === SUPPRESS_KEY)) return noChanges;
-  const conditions = effect.flags?.[scope]?.conditions ?? [];
-  if (!Array.isArray(conditions) || conditions.some((entry, index) => hasCondition(entry?.predicate) && entry.signature !== changeSignature(changes[index] ?? {}))) return noChanges;
-  return changes.filter((change, index) => [MODIFY_FLAG_KEY, SUPPRESS_KEY].includes(change.key) && !hasCondition(conditions[index]?.predicate))
+  const conditions = bindConditions(changes, effect.flags?.[scope]?.conditions);
+  return changes.filter((change, index) => [MODIFY_FLAG_KEY, SUPPRESS_KEY].includes(change.key) &&
+    conditions[index] !== null && !hasCondition(conditions[index]?.predicate))
     .flatMap(change => change.key === SUPPRESS_KEY
       ? suppressionFlags(change.value).map(flag => ({type: "subtract", flag, modifiersOnly: true}))
       : normalizeFlags(change.value).map(flag => ({type: change.type, flag})));

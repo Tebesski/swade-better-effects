@@ -77,3 +77,28 @@ test("reverting a hit restores its wounds and removes its Shaken effect without 
   assert.equal(actor.system.wounds.value, 1);
   assert.deepEqual([...effects.keys()], ["other"]);
 });
+
+test("damage undo recreates a deleted status under its original ID", async t => {
+  const previous = {CONFIG: globalThis.CONFIG, game: globalThis.game};
+  t.after(() => Object.assign(globalThis, previous));
+  globalThis.CONFIG = {specialStatusEffects: {DEFEATED: "dead"}};
+  globalThis.game = {combats: []};
+  const source = {_id: "stun", name: "Temporary incapacitation", statuses: ["incapacitated"], disabled: false};
+  const effects = new Map();
+  const add = data => effects.set(data._id, {id: data._id, statuses: new Set(data.statuses), _source: data});
+  const actor = {
+    uuid: "Actor.test", system: {wounds: {value: 0}},
+    effects: {get: id => effects.get(id), [Symbol.iterator]: () => effects.values()},
+    async createEmbeddedDocuments(_type, sources, options) {
+      assert.equal(options.keepId, true);
+      for (const data of sources) add(data);
+    }
+  };
+  add(source);
+  const before = damageState(actor);
+  effects.delete(source._id);
+  const undo = damageChange(actor, before);
+  assert.equal(undo.effects[0].after, null);
+  await restoreDamageState(actor, undo);
+  assert.deepEqual(effects.get(source._id)._source, source);
+});

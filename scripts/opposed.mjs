@@ -14,6 +14,7 @@ import {requiredOpposedTrait, templateOpposition, templateOppositionRequests} fr
 const choosers = new Map();
 const RESULT_QUERY = `${MODULE_ID}.targetResult`;
 const saving = new Map();
+const calledShots = () => game.modules.get("swade-better-called-shots")?.api;
 const damageMenus = new WeakMap();
 let damageMenuDismissedAt = 0;
 
@@ -349,7 +350,35 @@ function targetRows(message, context, {damageCard, damageActions, records, targe
     }
     const templateResults = (damageByTarget.get(token.uuid) ?? [])
       .map(record => inlineDamageMessage(message, token.uuid, record.id)).filter(Boolean);
-    if (damageCard || damageActions.length || templateResults.length) {
+    const object = calledShots()?.objectTarget?.(message, token);
+    if (object && (damageCard || damageActions.length)) {
+      const api = calledShots();
+      const result = api.objectDamageResult(message, token);
+      const ownedSource = !!item?.actor?.isOwner;
+      const label = sbsI18n(`${MODULE_ID}.InlineDamage.Roll`);
+      let rightClick;
+      if (result?.revertible && game.user.isGM && object.isOwner) {
+        rightClick = {disabled: false, run: event => damageMenu(event, [
+          {key: "Revert", icon: "fa-solid fa-rotate-left", run: () => api.revertObjectDamage(message, token, result.id)}
+        ])};
+      } else if (result && !damageCard && !result.applied && ownedSource) {
+        rightClick = {run: event => damageMenu(event, [
+          {key: "Reroll", icon: "fa-solid fa-dice", run: () => api.openObjectDamage(message, token, {reroll: true})}
+        ])};
+      }
+      const roll = button("target-damage", "fa-solid fa-burst", label, () => api.openObjectDamage(message, token),
+        !!result?.applied || (!result && !ownedSource), rightClick);
+      const box = document.createElement("span");
+      box.className = "sbe-target-roll-box sbe-target-damage-box";
+      if (result?.applied) box.dataset.resolution = "damaged";
+      roll.before(box); box.append(roll);
+      if (result) {
+        const badge = document.createElement("span");
+        badge.className = "sbe-target-result sbe-target-damage-result";
+        badge.textContent = result.rawTotal;
+        roll.append(badge);
+      }
+    } else if (!object && (damageCard || damageActions.length || templateResults.length)) {
       const ownedSource = item?.actor?.isOwner;
       const direct = damageCard ? message : inlineDamageMessage(message, token.uuid);
       const pending = templateResults.filter(result => !damageResolution(result, token)?.final);
@@ -430,7 +459,8 @@ function targetRows(message, context, {damageCard, damageActions, records, targe
 
 function renderAttackOutcome(message, content, context, {damageCard, targets: allTargets, item}) {
   content.querySelector(".sbs-attack-outcomes")?.remove();
-  if (damageCard || context.opposition || context.response || item?.type !== "weapon") return;
+  const weapon = item?.type === "weapon" || item?.type === "shield" && item.system?.isMelee;
+  if (damageCard || context.opposition || context.response || !weapon) return;
   const total = opposedTN(message);
   if (!Number.isFinite(total)) return;
   const group = document.createElement("div"); group.className = "sbs-attack-outcomes";
@@ -455,7 +485,9 @@ export function managesAttackRows(message, context = messageContext(message), {
   targets = messageTargets(message, context), item = damageSource(message, context)
 } = {}) {
   if (templateOppositionRequests(message).length && (damageCard || !damageRoll(message))) return targets.some(token => token.actor);
-  if (messageCalledShot(message)?.kind === "item") return false;
+  if (messageCalledShot(message)?.kind === "item") return targets.some(token => {
+    return (!token.hidden || game.user.isGM || token.isOwner) && calledShots()?.objectTarget?.(message, token);
+  });
   if (records.length) return true;
   return !!(usesTargetRows({item: sourceItem(message, context) ?? item, context, damage: damageCard})
     && opposedTN(message) !== null && targets.some(token => token.actor));
@@ -466,7 +498,7 @@ export function renderOpposedRoll(message, html, context) {
   const view = {damageCard: isDamageMessage(message), targets: messageTargets(message, context),
     item: damageSource(message, context), records: templateDamageRecords(message)};
   renderAttackOutcome(message, content, context, view);
-  if (!html.dataset.sbeSharedDamageBound) {
+  if (!html.dataset.sbeSharedDamageBound && messageCalledShot(message)?.kind !== "item") {
     html.dataset.sbeSharedDamageBound = "true";
     html.addEventListener("contextmenu", event => {
       const button = event.target.closest('.damage-rolls button, [data-action="damage"], .swadetools-rolldamage');

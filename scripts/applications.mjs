@@ -5,15 +5,18 @@ import {sourceBinding} from "./lingering-opposition.mjs";
 import {resolveApplicationItem, resolveApplicationMacro} from "./application-config.mjs";
 import {messageTargets} from "./chat-flags.mjs";
 import {isGear} from "./default-flags.mjs";
-import {collectRules, conditionsValid, effectApplicationData} from "./effects.mjs";
+import {collectRules, effectConditions, effectApplicationData} from "./effects.mjs";
 import {documentFlags, rollTarget} from "./flags.mjs";
-import {immunityMatch} from "./immunity-notices.mjs";
+import {blockedEffectNotice, immunityMatch} from "./immunity-notices.mjs";
+import {hiddenFromPlayers} from "./visibility.mjs";
 import {resolveOutcomeEffect} from "./lingering-config.mjs";
 import {buildRollRequest, postApplicationRequest} from "./requests.mjs";
 import {damageRoll, isDamageMessage, isTraitMessage, messageContext, traitAdjustment} from "./roll-context.mjs";
 import {criticalFailure} from "./roll-outcomes.mjs";
 import {hasCondition, normalizeFlags} from "./rules.mjs";
 import {inlineDamageMessage} from "./inline-damage.mjs";
+import {rollFlagsAtTarget} from "./attack-range.mjs";
+import {withGrantedRollFlags} from "./roll-flags.mjs";
 
 const damageQuery = `${MODULE_ID}.applicationDamage`;
 const removalQuery = `${MODULE_ID}.applicationRemove`;
@@ -32,10 +35,10 @@ let toolsAttackHit;
 export function setToolsApplicationAttackHit(test) { toolsAttackHit = test; }
 
 function effectRules(effect) {
-  if (!effect.active || !conditionsValid(effect)) return [];
-  const conditions = effect.getFlag(MODULE_ID, "conditions") ?? [];
+  if (!effect.active) return [];
+  const conditions = effectConditions(effect);
   return effect._source.system.changes.flatMap((change, index) => change.key === APPLICATION_KEY && change.type === "add"
-    && change.value && !hasCondition(conditions[index]?.predicate) ? [{effect, index, rule: change.value}] : []);
+    && change.value && conditions[index] !== null && !hasCondition(conditions[index]?.predicate) ? [{effect, index, rule: change.value}] : []);
 }
 
 export function snapshotItemApplications(item) {
@@ -82,10 +85,10 @@ function audience(message, target, recipient) {
 }
 
 function immune(actor, token, context, flags) {
-  if (!flags.length) return false;
+  if (!flags.length) return null;
   const target = rollTarget({}, token, actor).flags;
   const defenderRules = collectRules(actor, undefined, target);
-  return !!immunityMatch({context: {...context, roll: flags, target}, defenderRules}, {requireFlag: true});
+  return immunityMatch({context: {...context, hasRoll: true, roll: flags, target}, defenderRules}, {requireFlag: true});
 }
 
 async function askRemove(effect) {
@@ -183,6 +186,8 @@ async function runApplications(message, context, events, rules, author = message
   const used = new Set();
   for (const {target, ...event} of events) {
     const notes = [];
+    const sfx = {messageId: message.id, sourceUuid: context.tokenUuid, targetUuid: target.uuid, itemUuid: context.itemUuid,
+      rollFlags: context.hasRoll ? withGrantedRollFlags({...context, roll: rollFlagsAtTarget(context, target.uuid)}).roll : undefined};
     for (const entry of rules) {
       const {effect, actor, index, rule} = entry;
       if (!applicationMatches(rule, event) || event.selfOnly && (rule.recipient === "target" && !["note", "template"].includes(rule.behaviour)
@@ -213,7 +218,15 @@ async function runApplications(message, context, events, rules, author = message
         for (const recipient of recipients) {
           if (!["request", "effect", "modifier"].includes(rule.behaviour) || !recipient.actor.isOwner || seen.has(recipient.actor.uuid)) continue;
           seen.add(recipient.actor.uuid);
-          if (immune(recipient.actor, recipient.token, context, flags) || !claimTrigger(entry, recipient.token ?? recipient.actor, event)) continue;
+          if (!claimTrigger(entry, recipient.token ?? recipient.actor, event)) continue;
+          const blocked = (name, effectFlags, privateEffect) => {
+            const match = immune(recipient.actor, recipient.token, context, effectFlags);
+            if (match && ["effect", "modifier"].includes(rule.behaviour)) {
+              blockedEffectNotice(recipient.actor, recipient.token, name, match, {privateEffect, whisper: audience(message, target, recipient)});
+            }
+            return !!match;
+          };
+          if (blocked(name, flags, hiddenFromPlayers(effect))) continue;
           if (rule.behaviour === "request" && ["character", "npc"].includes(recipient.actor.type)) {
             await postApplicationRequest(buildRollRequest({...rule, flags}), {...recipient, name,
               whisper: audience(message, target, recipient)});
@@ -221,27 +234,26 @@ async function runApplications(message, context, events, rules, author = message
           } else if (rule.behaviour === "effect") {
             const reference = await resolveOutcomeEffect(rule.effectUuid);
             if (!reference?.source.testUserPermission(author, "LIMITED")) throw new Error(sbsI18n("swade-better-effects.UI.Thelinkedeffectisunavailable_93b251ef57"));
-            const applicable = reference.effects.filter(source => !immune(recipient.actor, recipient.token, context, [...flags, ...documentFlags(source), ...source.statuses]));
+            const applicable = reference.effects.filter(source => !blocked(source.name,
+              [...flags, ...documentFlags(source), ...source.statuses], hiddenFromPlayers(source)));
             if (!applicable.length) continue;
             const effects = await recipient.actor.createEmbeddedDocuments("ActiveEffect",
               applicable.map(effect => ({...effectApplicationData(effect, reference.source.uuid, sourceBinding(actor, sourceToken)), disabled: false})),
-              {betterCombatSfx: {rollFlags: context.hasRoll ? normalizeFlags([...context.roll, ...flags]) : undefined,
-                sourceUuid: sourceToken?.uuid, targetUuid: recipient.token?.uuid, itemUuid: context.itemUuid}});
+              {betterCombatSfx: sfx});
             ran ||= effects.length > 0;
           } else if (rule.behaviour === "modifier") {
             const power = await resolveApplicationItem(rule.modifierUuid, author);
             const powers = game.modules.get("swade-better-powers")?.api;
             const effects = await powers?.prepareCombatModifierEffects?.(power, rule.modifierKey, author) ?? [];
-            const applicable = effects.filter(data => !immune(recipient.actor, recipient.token, context,
-              [...flags, ...documentFlags(data), ...(data.statuses ?? [])]));
+            const applicable = effects.filter(data => !blocked(data.name,
+              [...flags, ...documentFlags(data), ...(data.statuses ?? [])], hiddenFromPlayers(data)));
             for (const data of applicable) {
               data.flags ??= {};
               data.flags[MODULE_ID] = {...data.flags[MODULE_ID], lingeringSource: sourceBinding(actor, sourceToken)};
             }
             if (applicable.length) {
               const applied = await recipient.actor.createEmbeddedDocuments("ActiveEffect", applicable,
-                {betterCombatSfx: {rollFlags: context.hasRoll ? normalizeFlags([...context.roll, ...flags]) : undefined,
-                  sourceUuid: sourceToken?.uuid, targetUuid: recipient.token?.uuid, itemUuid: context.itemUuid}});
+                {betterCombatSfx: sfx});
               ran ||= applied.length > 0;
             }
           }

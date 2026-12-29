@@ -1,9 +1,10 @@
 import {normalizeFlag, normalizeFlags} from "./rules.mjs";
-import {applyFlagChanges, suppressionMatcher, suppressesFlag} from "./flag-changes.mjs";
+import {applyFlagChanges, scopedModifierSuppression, suppressionMatcher} from "./flag-changes.mjs";
 import {ATTACK_RANGE_FLAGS} from "./attack-range.mjs";
 import {attackPenaltyFlags} from "./attack-penalties.mjs";
 import {effectLevelFlag} from "./effect-levels.mjs";
 import {effectCounter} from "./counter-data.mjs";
+import {damageTypeFlag, inferredDamageFlags, journalDamageFlag} from "./damage-types.mjs";
 
 export const EQUIPMENT_FLAGS = ["stored", "carried", "equipped", "off-hand", "main-hand", "two-hands"];
 const LIGHT_FLAGS = ["bright-light", "dim-light", "dark-light", "pitch-dark-light"];
@@ -29,7 +30,6 @@ const resolvingDocumentFlags = new WeakSet();
 export const isGear = doc => doc?.documentName === "Item" && physical.has(doc.type);
 export const customFlags = doc => normalizeFlags(doc?.getFlag?.("swade-better-effects", "tags") ?? doc?.flags?.["swade-better-effects"]?.tags ?? []);
 export const excludedFlags = doc => normalizeFlags(doc?.getFlag?.("swade-better-effects", "excludedTags") ?? doc?.flags?.["swade-better-effects"]?.excludedTags ?? []);
-export const flagActivation = doc => doc?.getFlag?.("swade-better-effects", "flagActivation") ?? doc?.flags?.["swade-better-effects"]?.flagActivation ?? "equipped";
 
 export function equipmentFlags(item) {
   if (!isGear(item) || item.system.equipStatus === undefined || item.system.equipStatus === null) return [];
@@ -40,9 +40,7 @@ export function equipmentFlags(item) {
 
 export function itemGrantsFlags(item) {
   if (!isGear(item)) return true;
-  if (Number(item.system.quantity ?? 1) <= 0) return false;
-  const state = Number(item.system.equipStatus ?? 0);
-  return flagActivation(item) === "carried" ? state >= 1 : state > 1;
+  return Number(item.system.quantity ?? 1) > 0 && Number(item.system.equipStatus ?? 0) > 1;
 }
 
 function actionCardFlags(actor, token) {
@@ -60,6 +58,7 @@ function actionCardFlags(actor, token) {
 
 export function automaticFlags(doc, token, options = {}) {
   const {powerTrappings} = options;
+  if (doc?.documentName === "JournalEntry") return normalizeFlags(journalDamageFlag(doc));
   if (doc?.documentName === "ActiveEffect") return normalizeFlags([
     effectCounter(doc) === "wounds" ? "" : normalizeFlag(doc.name), effectLevelFlag(doc)
   ]);
@@ -73,9 +72,13 @@ export function automaticFlags(doc, token, options = {}) {
       }
     }
     if (doc.type === "power") {
-      flags.push(normalizeFlag(doc.system?.arcane), ...normalizeFlags(powerTrappings ?? doc.system?.trapping).map(name => `trapping-${name}`));
+      flags.push(normalizeFlag(doc.system?.arcane), ...normalizeFlags(powerTrappings ?? doc.system?.trapping)
+        .map(name => name.startsWith("damage-") ? name : `trapping-${name}`));
     }
     globalThis.Hooks?.callAll("swadeBetterEffectsAutomaticFlags", doc, flags, options);
+    if (doc.type === "weapon" || doc.type === "power" || doc.type === "shield" && doc.system?.isMelee) {
+      flags.push(...inferredDamageFlags([...flags, ...customFlags(doc)], excludedFlags(doc)));
+    }
     return normalizeFlags(flags);
   }
   if (doc?.documentName !== "Actor") return [];
@@ -107,26 +110,27 @@ function flagEffects(doc) {
   return effects;
 }
 
-export function isFlagSuppressed(doc, flag) { return suppressesFlag(flagEffects(doc), flag); }
+const actorModifierMatcher = actor => scopedModifierSuppression(actor, () => suppressionMatcher(flagEffects(actor)));
+export function isFlagSuppressed(doc, flag) { return actorModifierMatcher(doc)?.(normalizeFlag(flag)) ?? false; }
 
 // Native modifiers have labels rather than flags. Give standard penalties stable
 // names across languages, and accept explicit flags supplied by integrations.
-export function modifierFlags(modifier = {}) {
+export function modifierFlags(modifier = {}, {includeLabel = true} = {}) {
   const label = String(modifier.label ?? "");
   const flags = Array.isArray(modifier.flags) || typeof modifier.flags === "string" ? modifier.flags
     : modifier.flags?.["swade-better-effects"]?.tags;
-  return normalizeFlags([modifier.aim ? "aiming" : "", label, ...normalizeFlags(flags), ...normalizeFlags(modifier.tags), ...attackPenaltyFlags(modifier), ...Object.entries(NATIVE_MODIFIER_FLAGS)
+  return normalizeFlags([modifier.aim ? "aiming" : "", includeLabel ? label : "", ...normalizeFlags(flags), ...normalizeFlags(modifier.tags), ...attackPenaltyFlags(modifier), ...Object.entries(NATIVE_MODIFIER_FLAGS)
     .filter(([key]) => label === key || label === globalThis.game?.i18n?.localize(key)).map(([, flag]) => flag)]);
 }
 
 export function isModifierSuppressed(actor, modifier) {
-  const matches = suppressionMatcher(flagEffects(actor));
+  const matches = actorModifierMatcher(actor);
   return matches ? modifierFlags(modifier).some(matches) : false;
 }
 
 export function filterSuppressedModifiers(actor, modifiers) {
   if (!modifiers.length) return modifiers;
-  const matches = suppressionMatcher(flagEffects(actor));
+  const matches = actorModifierMatcher(actor);
   if (matches) for (let i = modifiers.length - 1; i >= 0; i--) {
     if (modifierFlags(modifiers[i]).some(matches)) modifiers.splice(i, 1);
   }
@@ -137,9 +141,11 @@ function equippedItemFlags(doc) {
   if (doc.documentName !== "Actor") return [];
   const flags = [];
   for (const item of doc.items ?? []) {
-    if (isGear(item) && Number(item.system.equipStatus) > 1 && Number(item.system.quantity ?? 1) > 0) {
-      flags.push(...effectiveFlags(item));
-    }
+    // A readied weapon describes the attack that selects it. Its transferable
+    // effects can still give the actor flags through flagEffects.
+    if (!isGear(item) || item.type === "weapon" || !itemGrantsFlags(item)) continue;
+    flags.push(...effectiveFlags(item).filter(flag => !damageTypeFlag(flag)
+      && !EQUIPMENT_FLAGS.includes(flag)));
   }
   globalThis.Hooks?.callAll("swadeBetterEffectsEquipmentFlags", doc, flags);
   return flags;
@@ -200,12 +206,16 @@ export function flagsAfterAncestryChange(doc, name) {
   return {excludedTags: excludedFlags(doc).filter(excluded => excluded !== flag)};
 }
 
-export function rollCategoryFlags(item, {kind = "damage", attribute, skill} = {}) {
+export function rollCategoryFlags(item, {kind = "damage", attribute, skill, action, actionFlags = [], resistance = false} = {}) {
   const flags = [kind, attribute, normalizeFlag(skill?.name ?? skill)];
   if (kind !== "damage") flags.push("trait", skill ? "skill" : "attribute");
   if (item?.type === "power") flags.push("power");
-  if (item?.type === "weapon") {
-    flags.push("attack", "weapon");
+  if (item?.type === "weapon" || item?.type === "shield" && item.system?.isMelee) {
+    flags.push("weapon");
+    const category = item.system.actions?.additional?.[action]?.type;
+    if (kind !== "damage" && (resistance || ["resist", "macro", "damage"].includes(category)
+      || ["support", "test"].some(flag => actionFlags.includes(flag)))) return normalizeFlags(flags);
+    flags.push("attack");
     const fighting = skill ? skill?.system?.swid === "fighting" || String(skill?.name ?? skill).toLowerCase() === "fighting" : !/\d/.test(item.system.range ?? "");
     if (item.system.isMelee && (!item.system.isRanged || fighting)) flags.push("melee");
     if (item.system.isRanged && (!item.system.isMelee || !fighting)) flags.push("ranged");

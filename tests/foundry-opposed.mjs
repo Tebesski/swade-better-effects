@@ -53,13 +53,13 @@ async function submit(page, dialog) {
 async function checkResponse(page, messageId, sourceId, tn) {
   const data = await page.evaluate(({messageId, id}) => {
     const message = game.messages.get(messageId), roll = message.significantRoll, context = message.getFlag(id, "context");
-    return {tn: roll.options.targetNumber, source: context.opposition.messageUuid, flags: context.roll,
+    return {tn: roll.options.targetNumber, source: context.opposition.messageUuid, flags: context.roll, opposed: context.opposed,
       applied: context.traitApplied, target: context.targetUuids, speaker: message.speaker.token,
       bonus: roll.modifiers?.filter(mod => mod.label === "Grapple training").map(mod => Number(mod.value)),
       total: roll.total, crit: !!roll.isCritfail, contextTN: context.opposition.targetNumber};
   }, {messageId, id});
   assert.equal(data.tn, tn); assert.equal(data.contextTN, tn); assert.equal(data.source, `ChatMessage.${sourceId}`);
-  assert.ok(data.flags.includes("grapple") && data.flags.includes("opposed") && data.flags.includes("athletics"));
+  assert.ok(data.opposed.includes("grapple") && !data.flags.includes("grapple") && data.flags.includes("opposed") && data.flags.includes("athletics"));
   assert.equal(data.applied, 1);
   assert.deepEqual(data.bonus, [1]);
   const summary = await card(page, messageId).locator(".sbe-opposed-result").textContent(); assert.match(summary, new RegExp(`TN ${tn}`));
@@ -96,9 +96,10 @@ try {
   await aegis.locator('[data-category="skill"] > summary').click(); await aegis.locator('[name="currSkill"]').fill("Athletics");
   await aegis.locator('[data-category="skill"] button').first().click(); await aegis.getByLabel("Change", {exact: true}).selectOption("@Skill{Athletics}[system.die.modifier]");
   await aegis.locator("input.value").fill("1"); await aegis.locator(".sbe-condition-details > summary").click(); await aegis.locator('[data-condition-action="add-condition"]').click();
+  await aegis.getByLabel("Flag source", {exact: true}).selectOption("opposed");
   await aegis.getByLabel("Flag", {exact: true}).fill("grapple"); await aegis.getByLabel("Flag", {exact: true}).press("Tab");
   await aegis.locator('button[type="submit"]').click(); await aegis.waitFor({state: "hidden"});
-  pass("the bonus is authored through the existing AEGIS Skills → Athletics → Modifier entry with IF Roll has flag grapple");
+  pass("the bonus is authored through AEGIS Skills → Athletics → Modifier with IF Opposed roll has flag grapple");
   const noTargetId = await source(gm, {targets: false}); await card(gm, noTargetId).locator(".sbe-chat-roll-flags > summary").waitFor(); assert.equal(await card(gm, noTargetId).locator(".sbe-oppose-roll").count(), 0);
   const sourceId = await source(gm); const sourceCard = card(gm, sourceId); await sourceCard.locator(".sbe-oppose-roll").waitFor();
   assert.equal(await sourceCard.locator(".sbe-oppose-roll").evaluate(button => button.nextElementSibling.classList.contains("sbe-chat-roll-flags") && button.getBoundingClientRect().top >= button.closest(".chat-message").querySelector(".dice-total").getBoundingClientRect().bottom), true);

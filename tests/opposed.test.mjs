@@ -5,7 +5,7 @@ import {selectorForKey, resolveTrait, testPredicate} from "../scripts/rules.mjs"
 
 const response = {hasRoll: true, roll: ["trait", "skill", "athletics", "agility"], attribute: "agility", skill: {id: "athletics-id", name: "Athletics"}};
 const opposition = {targetNumber: 9, flags: ["trait", "attack", "grapple", "melee"], tokenUuid: "Scene.a.Token.b"};
-const againstGrapple = {op: "flag", source: "roll", flag: "grapple"};
+const againstGrapple = {op: "flag", source: "opposed", flag: "grapple"};
 const rule = (selector, value = 1, predicate = againstGrapple) => ({selector, value, type: "add", label: "Grapple training", predicate});
 
 test("Blind's conditional Vigor modifier applies to fixed and opposed lingering recovery rolls", () => {
@@ -17,10 +17,10 @@ test("Blind's conditional Vigor modifier applies to fixed and opposed lingering 
   }
 });
 
-test("opposition carries original flags and the original opponent without mutating either roll", () => {
+test("opposition keeps source flags separate and preserves the original opponent", () => {
   const before = structuredClone(response), original = structuredClone(opposition);
   const result = withOpposition(response, opposition);
-  assert.ok(result.roll.includes("grapple")); assert.ok(result.roll.includes("athletics"));
+  assert.ok(!result.roll.includes("grapple")); assert.ok(result.roll.includes("athletics"));
   assert.ok(result.rollKinds.includes("opposed")); assert.ok(!result.rollKinds.includes("attack"));
   assert.ok(result.rollKinds.includes("opposed-roll")); assert.ok(result.roll.includes("opposed-roll"));
   assert.deepEqual(result.targetUuids, ["Scene.a.Token.b"]);
@@ -38,7 +38,7 @@ test("existing AEGIS Skills modifier rows apply only to the chosen skill when th
   assert.equal(resolveTrait({context, defenderRules: [rule(selector)]}).value, 0);
 });
 
-test("inherited attack flags do not make a resistance an attack roll", () => {
+test("attack flags on the opposing roll do not make the resistance an attack", () => {
   const context = withOpposition(response, opposition);
   assert.equal(resolveTrait({context, attackerRules: [rule("global:attack", 10), rule("skill:Athletics")]}).value, 1);
   assert.equal(resolveTrait({context, defenderRules: [rule("target-roll:targetAttack", -2)]}).value, 0);

@@ -85,7 +85,7 @@ export async function initializeSwadeTools() {
       return original(name, ...args);
     });
     wrapMethod(CharRoll.prototype, "rollDamage", function (original, ...args) {
-      if (rollRestricted(this.actor, () => makeContext(this.actor, this.item), this.item)) return null;
+      if (rollRestricted(this.actor, () => makeContext(this.actor, this.item, [], {powerTrappings: this.sbpTrappings?.power}), this.item)) return null;
       return original(...args);
     });
     wrapMethod(BasicRoll.prototype, "buildRoll", async function (original, die, wild, modifier, rof) {
@@ -107,7 +107,7 @@ export async function initializeSwadeTools() {
       return roll;
     });
     wrapMethod(BasicRoll.prototype, "buildDamageRoll", async function (original, damage, modifier, raise, raisedie = 6) {
-      const context = toolsModifierFlags(this, makeContext(this.actor, this.item, [], {action: this.action}));
+      const context = toolsModifierFlags(this, makeContext(this.actor, this.item, [], {action: this.action, powerTrappings: this.sbpTrappings?.power}));
       const targets = String(this.usetarget ?? "").split(",").map(id => canvas.tokens?.get(id)?.document.uuid).filter(Boolean);
       if (targets.length) context.targetUuids = targets;
       const rules = sharedDamageRules(context);

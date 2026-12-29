@@ -1,10 +1,12 @@
 import {MODULE_ID} from "./constants.mjs";
-import {COUNTER_EFFECTS, counterState, effectCounter, isToolsCounterEffect, nextCounter} from "./counter-data.mjs";
+import {COUNTER_EFFECTS, consumeCounterReceipts, counterState, effectCounter, isToolsCounterEffect, nextCounter} from "./counter-data.mjs";
 
 const query = `${MODULE_ID}.changeCounters`;
 const internal = {sbeCounterSync: true, renderSheet: false};
 const incapacitated = "incapacitated";
 export const FATIGUE_INCAPACITY = "fatigueIncapacity";
+const receiptKey = "lingeringCounters";
+const incapReceipt = "fatigueReceipt";
 export const isBruiseIncapacity = effect => effect.flags?.["swade-better-setting"]?.bruiseIncapacitation === true;
 const pending = new Map();
 const report = error => console.error(`${MODULE_ID} | Wounds and Fatigue`, error);
@@ -21,28 +23,40 @@ function enqueue(actor, work) {
   return task;
 }
 
-async function incapacitateFromFatigue(actor) {
-  if (actor.statuses.has(incapacitated)) return;
+async function incapacitateFromFatigue(actor, receipt) {
+  if (actor.statuses.has(incapacitated)) {
+    // A later overflow independently supports the current incapacity.
+    const marked = actor.effects.find(effect => effect.getFlag(MODULE_ID, incapReceipt));
+    if (marked && marked.getFlag(MODULE_ID, incapReceipt) !== receipt) await marked.unsetFlag(MODULE_ID, incapReceipt);
+    return;
+  }
+  const flags = {[FATIGUE_INCAPACITY]: true, ...(receipt && {[incapReceipt]: receipt})};
   const existing = actor.effects.find(effect => effect.statuses.has(incapacitated)
     && !effect.statuses.has(CONFIG.specialStatusEffects.DEFEATED));
   if (existing?.disabled) {
-    await existing.update({disabled: false, flags: {core: {overlay: true}, [MODULE_ID]: {[FATIGUE_INCAPACITY]: true}}});
+    await existing.update({disabled: false, flags: {core: {overlay: true}, [MODULE_ID]: flags}});
     return;
   }
   const effect = await CONFIG.ActiveEffect.documentClass.fromStatusEffect(incapacitated, {parent: actor});
   const data = effect.toObject();
   foundry.utils.setProperty(data, "flags.core.overlay", true);
-  foundry.utils.setProperty(data, `flags.${MODULE_ID}.${FATIGUE_INCAPACITY}`, true);
+  foundry.utils.setProperty(data, `flags.${MODULE_ID}`, flags);
   await actor.createEmbeddedDocuments("ActiveEffect", [data]);
 }
 
-async function reconcile(actor, fatigueOverflow = false) {
+async function reconcile(actor, fatigueOverflow = false, receipt) {
   const fatigue = counterState(actor, "fatigue");
-  if (fatigue?.value > fatigue?.max) {
-    await actor.update({"system.fatigue.value": fatigue.max}, {...internal});
+  if (fatigue && fatigue.value > fatigue.max) {
+    const changes = {"system.fatigue.value": fatigue.max};
+    const receipts = structuredClone(actor.getFlag(MODULE_ID, receiptKey) ?? []);
+    if (receipts.length) {
+      consumeCounterReceipts(receipts, "fatigue", fatigue.value - fatigue.max);
+      changes[`flags.${MODULE_ID}.${receiptKey}`] = receipts;
+    }
+    await actor.update(changes, {...internal});
     fatigueOverflow = true;
   }
-  if (fatigueOverflow) await incapacitateFromFatigue(actor);
+  if (fatigueOverflow) await incapacitateFromFatigue(actor, receipt);
   const create = [], update = [];
   const remove = actor.effects.filter(isToolsCounterEffect).map(effect => effect.id);
   // Keep the bruise effect when both automations created one. Bruise recovery tracks that source.
@@ -76,9 +90,17 @@ async function reconcile(actor, fatigueOverflow = false) {
   if (create.length) await actor.createEmbeddedDocuments("ActiveEffect", create, {...internal, keepId: true});
 }
 
-async function change(actor, operations) {
+async function change(actor, operations, {receipt, replace = false, release = false} = {}) {
   return enqueue(actor, async current => {
     const update = {}, keys = new Set();
+    const previous = current.getFlag(MODULE_ID, receiptKey) ?? [];
+    let receipts = structuredClone(previous);
+    const prior = receipt && receipts.find(entry => entry.id === receipt);
+    if (prior && !replace && !release) return [];
+    if (prior) receipts = receipts.filter(entry => entry !== prior);
+    if (replace && prior) operations = Object.keys(COUNTER_EFFECTS).flatMap(counter => prior[counter]
+      ? [{counter, delta: -prior[counter]}] : []);
+    const contribution = {id: receipt};
     let fatigueOverflow = false;
     for (const op of operations) {
       const key = op?.counter;
@@ -98,10 +120,20 @@ async function change(actor, operations) {
     }
     for (const key of keys) {
       const path = `system.${key}.value`;
-      if (update[path] === counterState(current, key).value) delete update[path];
+      const difference = update[path] - counterState(current, key).value;
+      if (!difference) delete update[path];
+      if (difference < 0 && !replace) consumeCounterReceipts(receipts, key, -difference);
+      if (difference > 0) contribution[key] = difference;
     }
+    if (receipt && !replace && !release) receipts.push(contribution);
+    if (!foundry.utils.equals(previous, receipts)) update[`flags.${MODULE_ID}.${receiptKey}`] = receipts;
     if (Object.keys(update).length) await current.update(update, {...internal});
-    await reconcile(current, fatigueOverflow);
+    if (replace || release) {
+      const marked = current.effects.find(effect => effect.getFlag(MODULE_ID, incapReceipt) === receipt);
+      if (replace && marked) await marked.delete();
+      else if (marked) await marked.unsetFlag(MODULE_ID, incapReceipt);
+    }
+    await reconcile(current, fatigueOverflow, receipt);
     return entries(current).filter(effect => keys.has(effectCounter(effect))).map(effect => effect.uuid);
   });
 }
@@ -119,6 +151,11 @@ export function adjustCounterEffect(effect, delta) {
 }
 
 export async function applyCounterSources(actor, sources) {
+  const operations = counterOperations(actor, sources);
+  return operations.length ? request(actor, operations) : [];
+}
+
+function counterOperations(actor, sources) {
   const operations = [];
   for (const source of sources) {
     const counter = effectCounter(source);
@@ -131,7 +168,17 @@ export async function applyCounterSources(actor, sources) {
     const amount = source.flags[MODULE_ID].level;
     operations.push({counter, delta: Number.isSafeInteger(amount) && amount > 0 ? amount : 1});
   }
-  return operations.length ? request(actor, operations) : [];
+  return operations;
+}
+
+export async function applyLingeringCounters(actor, sources, receipt) {
+  const operations = counterOperations(actor, sources);
+  if (operations.length) await change(actor, operations, {receipt});
+}
+
+export function finishLingeringCounters(actor, receipt, replace = false) {
+  if (!actor?.isOwner || !receipt) return;
+  return change(actor, [], {receipt, replace, release: !replace});
 }
 
 export function registerCounterEffects() {
@@ -176,6 +223,16 @@ export function registerCounterEffects() {
   });
   Hooks.on("preUpdateActor", (actor, changes, options) => {
     if (options.sbeCounterSync || actor.pack) return;
+    const stored = actor.getFlag(MODULE_ID, receiptKey);
+    if (stored?.length) {
+      const receipts = structuredClone(stored);
+      for (const key of Object.keys(COUNTER_EFFECTS)) {
+        const current = counterState(actor, key)?.value;
+        const next = changes.system?.[key]?.value;
+        if (Number.isFinite(next)) consumeCounterReceipts(receipts, key, current - next);
+      }
+      if (!foundry.utils.equals(stored, receipts)) foundry.utils.setProperty(changes, `flags.${MODULE_ID}.${receiptKey}`, receipts);
+    }
     const fatigue = counterState(actor, "fatigue");
     const incoming = changes.system?.fatigue;
     // Reconciliation handles maximum changes using the prepared value after the update.

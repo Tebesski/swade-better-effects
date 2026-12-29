@@ -17,7 +17,7 @@ export function attackRanges(actor, item, options) {
   if (options.kind !== "trait" || options.rangeAttack === false || !item) return;
   const action = item.system.actions?.additional?.[options.action];
   if (["damage", "resist", "macro"].includes(action?.type)) return;
-  if (item.type === "weapon") {
+  if (item.type === "weapon" || item.type === "shield" && item.system?.isMelee) {
     const fighting = options.skill?.system?.swid === "fighting" || options.skill?.name?.toLowerCase() === "fighting";
     if (item.system.isRanged === false || item.system.isMelee && fighting) return;
   } else if (item.type !== "power" || !item.system.damage || Object.values(item.system.templates ?? {}).some(Boolean)) return;

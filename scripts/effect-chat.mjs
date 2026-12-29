@@ -1,7 +1,7 @@
 import {CHAT_MESSAGE_KEY, MODULE_ID} from "./constants.mjs";
-import {conditionsValid} from "./effects.mjs";
+import {effectConditions} from "./effects.mjs";
 import {documentFlags} from "./flags.mjs";
-import {conditionFor, emptyPredicate, flagMatcher, normalizePattern, testPredicate} from "./rules.mjs";
+import {emptyPredicate, flagMatcher, normalizePattern, testPredicate} from "./rules.mjs";
 import {cleanRollNote} from "./roll-notes.mjs";
 import {withSuppressionScope} from "./flag-changes.mjs";
 import {effectLevel} from "./effect-levels.mjs";
@@ -79,11 +79,11 @@ function rulesFor(actor, timings) {
     for (const effect of actor.allApplicableEffects()) {
       const changes = effect._source.system.changes;
       if (!changes.some(change => change.key === CHAT_MESSAGE_KEY && timings.includes(change.value?.timing))
-        || !effect.active || !conditionsValid(effect)) continue;
-      const conditions = effect.getFlag(MODULE_ID, "conditions") ?? [];
+        || !effect.active) continue;
+      const conditions = effectConditions(effect);
       for (const [index, change] of changes.entries()) {
-        if (change.key !== CHAT_MESSAGE_KEY || !timings.includes(change.value?.timing)) continue;
-        rules.push({rule: change.value, predicate: conditionFor(change, index, conditions) ?? emptyPredicate(), effect});
+        if (change.key !== CHAT_MESSAGE_KEY || conditions[index] === null || !timings.includes(change.value?.timing)) continue;
+        rules.push({rule: change.value, predicate: conditions[index]?.predicate ?? emptyPredicate(), effect});
       }
     }
     return rules;
@@ -184,8 +184,15 @@ export function registerEffectChat() {
   for (const operation of ["create", "update", "delete"]) for (const type of ["Item", "ActiveEffect"]) {
     Hooks.on(`${operation}${type}`, (document, ...args) => schedule(document.actor, args.at(-1)));
   }
-  Hooks.on("updateToken", (token, _changes, _options, userId) => schedule(token.actor, userId, token));
-  Hooks.on("updateCombatant", (combatant, _changes, _options, userId) => schedule(combatant.actor, userId, combatant.token));
+  Hooks.on("updateToken", (token, changes, _options, userId) => {
+    const changedActor = changes.delta || changes.actorId || changes.actorLink !== undefined;
+    if (!changedActor && !snapshots.size) return;
+    const actor = token.actor;
+    if (changedActor || snapshots.has(actor?.uuid)) schedule(actor, userId, token);
+  });
+  Hooks.on("updateCombatant", (combatant, _changes, _options, userId) => {
+    if (snapshots.has(combatant.actor?.uuid)) schedule(combatant.actor, userId, combatant.token);
+  });
   Hooks.on("deleteToken", token => { if (!token.actorLink) snapshots.delete(token.actor?.uuid); });
   Hooks.on("deleteActor", actor => snapshots.delete(actor.uuid));
 }

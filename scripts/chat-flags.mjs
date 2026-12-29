@@ -1,6 +1,7 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {rollTarget} from "./flags.mjs";
 import {normalizeFlags} from "./rules.mjs";
+import {loadDamageHistory, readDamageHistory, recordedDamageTargets} from "./damage-history.mjs";
 
 export function flagList(flags) {
   const list = document.createElement("div");
@@ -66,11 +67,26 @@ export function renderChatFlags(message, html, context) {
   const roll = accordion(sbsI18n("swade-better-effects.UI.BetterEffectsflags_3bb5f82be2"), "sbe-chat-roll-flags");
   roll.append(flagList(context.roll));
   content.append(roll);
+  if (context.opposed?.length) {
+    const opposed = accordion(sbsI18n("SBE.OpposingRollFlags"), "sbe-chat-opposed-flags");
+    opposed.append(flagList(context.opposed));
+    content.append(opposed);
+  }
 
   // isGM includes Assistant GMs. Never put defender flags into shared message data
   // or even into the DOM of a player client.
   if (!game.user.isGM) return;
+  void loadDamageHistory(message).catch(error => console.error("swade-better-effects | Damage history", error))
+    .then(() => renderTargetFlags(message, html, context, content));
+}
+
+function renderTargetFlags(message, html, context, content) {
   const targets = messageTargets(message, context);
+  const known = new Set(targets.map(token => token.uuid));
+  for (const record of recordedDamageTargets(message)) if (!known.has(record.target.uuid)) {
+    targets.push(record.target);
+    known.add(record.target.uuid);
+  }
   if (!targets.length) return;
   const rows = new Map();
   for (const row of html.querySelectorAll(".sbe-target-row")) {
@@ -78,9 +94,15 @@ export function renderChatFlags(message, html, context) {
   }
   let targetFlags;
   for (const token of targets) {
+    const flags = document.createElement("section");
+    const recorded = readDamageHistory(message, token);
+    const label = document.createElement("span");
+    label.className = "hint";
+    label.textContent = sbsI18n(recorded ? "SBE.TargetFlagsAtResolution" : "SBE.CurrentTargetFlags");
+    flags.append(label, flagList(recorded?.flags ?? rollTarget(context, token).flags));
     const row = rows.get(token.uuid);
     if (row) {
-      row.querySelector(".sbe-target-flags")?.append(flagList(rollTarget(context, token).flags));
+      row.querySelector(".sbe-target-flags")?.append(flags);
       continue;
     }
     if (!targetFlags) {
@@ -89,7 +111,7 @@ export function renderChatFlags(message, html, context) {
     }
     const section = document.createElement("section"), name = document.createElement("strong");
     name.textContent = token.name;
-    section.append(name, flagList(rollTarget(context, token).flags));
+    section.append(name, flags);
     targetFlags.append(section);
   }
 }

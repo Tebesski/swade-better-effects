@@ -41,6 +41,9 @@ test("duration conversion skips unchanged documents and lazy tokens and preserve
   const hooks = new Map();
   globalThis.Hooks = {on: (name, fn) => hooks.set(name, fn), once: (name, fn) => hooks.set(name, fn)};
   try {
+    let completed = [];
+    const settings = {register() {}, get: () => completed, async set(_scope, _key, value) { completed = value; }};
+    globalThis.game = {settings};
     registerEffectDurations();
     const unchanged = {_source: {items: [{effects: [{duration: {units: "rounds"}}]}]},
       toObject() { assert.fail("Unchanged actor was serialized"); }};
@@ -60,12 +63,18 @@ test("duration conversion skips unchanged documents and lazy tokens and preserve
         converted = updates;
       }};
     converted = undefined;
-    globalThis.game = {user: {isActiveGM: true}, actors: [], items: [], packs: [], scenes: [{tokens: [
+    let reads = 0;
+    const pack = {collection: "world.legacy", documentName: "Item", async getIndex() { return new Map([["one", {}]]); },
+      async getDocuments(query) { reads++; assert.deepEqual(query, {_id__in: ["one"]}); return []; }};
+    globalThis.game = {settings, user: {isActiveGM: true}, actors: [], items: [], packs: [pack], scenes: [{tokens: [
       {actorLink: false, _source: {delta: {effects: []}}, get actor() { assert.fail("Lazy actor was materialized"); }},
       {actorLink: false, _source: {delta: legacy._source}, actor: legacy}
     ]}]};
     await hooks.get("ready")();
     assert.ok(converted);
+    await hooks.get("ready")();
+    assert.deepEqual(completed, ["world.legacy"]);
+    assert.equal(reads, 1);
   } finally {
     Object.assign(globalThis, previous);
   }

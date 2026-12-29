@@ -11,6 +11,8 @@ import {damageRulesForTarget} from "./damage-formulas.mjs";
 import {damageApplied, hasDamageApplications} from "./applications.mjs";
 import {inlineDamageMessage, lingeringDamageMessage, inlineDamageDefense, recordDamageResolution, damageResolution, resolutionKey, templateDamageRecords} from "./inline-damage.mjs";
 import {applyDamageWounds, damageChange, damageState} from "./damage-state.mjs";
+import {recordDamageHistory} from "./damage-history.mjs";
+import {regenerationAfterDamage} from "./regeneration.mjs";
 
 const openDamage = new Map();
 
@@ -56,7 +58,7 @@ export function prepareDamage(actor, token, message, {damage, ap, toughness, arm
   const immunity = resolved.immunity ? `Immune to this damage (${resolved.immunity}).`
     : blocked ? sbsI18n("swade-better-effects.UI.Tinymeleecannotharmthistarget_ad3f8371e9")
     : (powered?.heavyArmor ?? actor.hasHeavyArmor) && !heavyWeapon ? sbsI18n("swade-better-effects.UI.HeavyArmorrequiresaHeavyWeapon_b627a6dc09") : "";
-  return {...resolved, flags: rules.context.roll, heavyWeapon, immune: !!immunity, immunity};
+  return {...resolved, flags: rules.context.roll, targetFlags: rules.context.target, heavyWeapon, immune: !!immunity, immunity};
 }
 
 async function commitDamage(app, actor, token, message, values) {
@@ -174,6 +176,10 @@ export class ConditionalDamageApplicator extends foundry.applications.api.Handle
   }
   async takeDamage({automatic = false, onApplied, report = true} = {}) {
     if (!game.user.isGM || this.applying || !this.actor.isOwner || !this.readInputs()) return;
+    if (this.message.lingeringDamage) {
+      const source = game.messages.get(this.message.id);
+      if (!source || !lingeringDamageMessage(source, this.token)) return;
+    }
     this.evaluate(); this.applying = true;
     try {
       const remaining = this.remaining, result = {...this.result};
@@ -183,15 +189,19 @@ export class ConditionalDamageApplicator extends foundry.applications.api.Handle
         flags: this.values.flags, tokenUuid: this.token.uuid,
         doubleShaken: result.wounds === 1 && this.values.damage < this.values.effectiveToughness + 4 && wasShaken};
       const combat = game.modules.get("swade-better-combat")?.api;
+      // Targeted Damage vetoes the native system flow so it can resolve damage
+      // itself. This dialog has already taken over that flow.
       const allowed = combat?.canApplyDamage?.(this.actor, context, remaining, result.status)
-        ?? Hooks.call("swadePreCalcWounds", this.actor, context, remaining, result.status);
+        ?? (game.modules.get("swade-targeted-damage")?.active
+          || Hooks.call("swadePreCalcWounds", this.actor, context, remaining, result.status) !== false);
       if (allowed === false) return;
       await commitDamage(this, this.actor, this.token, this.message, this.values);
       const before = damageState(this.actor);
       const damageApplicationId = remaining ? foundry.utils.randomID() : undefined;
       const injuries = remaining ? await applyDamageWounds(this.actor, this.token, remaining, {gritty: !context.doubleShaken,
         location: this.message.flags?.["swade-better-called-shots"]?.shot?.id, source: this.message.speaker, message: this.message,
-        automatic, damageApplicationId}) : {};
+        automatic, damageApplicationId, appliedDamage: this.values.damage, damageFlags: this.values.flags,
+        damageTargetFlags: this.values.targetFlags}) : {};
       const fullySoaked = this.attemptedSoak && this.bestSoak >= result.wounds && result.wounds > 0;
       context.shakenAfterDamage = !fullySoaked && result.status !== "none";
       try {
@@ -206,7 +216,14 @@ export class ConditionalDamageApplicator extends foundry.applications.api.Handle
         ui.notifications.error(error.message, {console: true});
       }
       const applied = {shaken: !wasShaken && this.actor.statuses.has("shaken"), wounds: remaining, ...injuries};
+      context.shakenByDamage = applied.shaken;
+      await regenerationAfterDamage(this.actor, context)?.catch(error => console.error(`${MODULE_ID} | Regeneration`, error));
       const undo = fullySoaked ? undefined : damageChange(this.actor, before, damageApplicationId);
+      await recordDamageHistory(this.message, this.token, resolutionKey(this.message, this.token), this.values.targetFlags, undo)
+        .catch(error => {
+          console.error(`${MODULE_ID} | Damage history`, error);
+          ui.notifications.warn(sbsI18n("SBE.DamageHistoryUnavailable"));
+        });
       this.sbeOutcome = fullySoaked ? "soaked" : undo ? "damaged" : "none";
       const resolution = {...applied, damage: this.values.damage, state: this.sbeOutcome, undo,
         ...(automatic && this.sbeOutcome === "none" && this.values.immunity && {reason: this.values.immunity})};
@@ -218,7 +235,7 @@ export class ConditionalDamageApplicator extends foundry.applications.api.Handle
         const uuid = game.settings.get("swade", "injuryTable");
         if (uuid) await (await foundry.utils.fromUuid(uuid))?.draw();
       }
-      Hooks.callAll("swadeTakeDamage", this.actor, context);
+      Hooks.callAll("swadeTakeDamage", this.actor, context, this.message);
       if (!combat && report) {
         const summary = await foundry.applications.handlebars.renderTemplate(`${TEMPLATE}/damage-result.hbs`, {name: this.actor.name, remaining, fullySoaked, shaken: !fullySoaked && result.status !== "none", sbe: this.values});
         await CONFIG.ChatMessage.documentClass.create({speaker: CONFIG.ChatMessage.documentClass.getSpeaker({actor: this.actor}), content: summary}, {messageMode: game.settings.get("core", "messageMode")});
@@ -295,6 +312,8 @@ export async function openDamageRequest({messageUuid, tokenUuid, rollData, inlin
 }
 
 export async function resolveMessageDamage(message, {tokens: chosenTokens} = {}) {
+  const shot = message.flags?.["swade-better-called-shots"]?.shot ?? message.significantRoll?.options?.["swade-better-called-shots"];
+  if (shot?.kind === "item") return;
   if (!game.user.isGM) return ui.notifications.warn("Only a GM can resolve damage.");
   const combat = game.modules.get("swade-better-combat")?.api;
   const context = messageContext(message);

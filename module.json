@@ -42,6 +42,14 @@
   ],
   "packs": [
     {
+      "name": "damage-types",
+      "label": "Damage Types",
+      "path": "packs/damage-types",
+      "type": "JournalEntry",
+      "system": "swade",
+      "ownership": {"PLAYER": "OBSERVER", "ASSISTANT": "OWNER"}
+    },
+    {
       "name": "system-effects",
       "label": "SWADE System Effects",
       "path": "packs/system-effects",

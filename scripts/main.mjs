@@ -1,18 +1,22 @@
 import {t as sbsI18n} from "./i18n.mjs";
+import {resolveObjectStats} from "./object-stats.mjs";
 import {filterSuppressedModifiers} from "./default-flags.mjs";
+import {inferredDamageFlags, pickDamageType, registerDamageTypes} from "./damage-types.mjs";
 import {EFFECT_TYPE, ICON, MODULE_ID, TEMPLATE} from "./constants.mjs";
-import {normalizeFlag, normalizeFlags, testPredicate, resolveDamage, resolveTrait} from "./rules.mjs";
+import {changeSignature, normalizeFlag, normalizeFlags, normalizePattern, testPredicate, resolveDamage, resolveTrait} from "./rules.mjs";
 import {DocumentFlagsEditor, FlagLibrary, catalogFlags, documentFlags, injectFlagField, registerFlagHooks} from "./flags.mjs";
 import {EffectItemSheet, editEffectSource, initialTemplateEffect, initializeWizard, injectEditorButtons, openAegis} from "./editors.mjs";
-import {applyEffectTemplate, applyToSelected, collectRules, installConditionGate, installSheetDrops, registerCanvasDrops, wrapMethod} from "./effects.mjs";
-import {makeContext, messageContext, refreshPowerTrappings, registerRollHooks, tagRoll, traitAdjustment} from "./roll-context.mjs";
+import {applyEffectTemplate, applyToSelected, collectRules, effectApplicationData, installConditionGate, installSheetDrops, registerCanvasDrops, wrapMethod} from "./effects.mjs";
+import {damageAP, makeContext, messageContext, refreshPowerTrappings, registerRollHooks, setRollContext, tagRoll, traitAdjustment} from "./roll-context.mjs";
+import {cleanRollNote} from "./roll-notes.mjs";
+import {criticalFailure} from "./roll-outcomes.mjs";
 import {applyAutomaticDamage, openDamageRequest, prepareDamage, renderDamageMessage, resolveMessageDamage} from "./damage.mjs";
 import {initializeSwadeTools} from "./swade-tools.mjs";
 import {installMapDialog} from "./map.mjs";
 import {installEffectSuppression} from "./suppression.mjs";
 import {castingTraitOpposition, installOpposedRolls, managesAttackRows, openOpposedRoll} from "./opposed.mjs";
 import {automaticDamageCardUpdates, inlineDamageMessage, recordDamageResolution, rollInlineDamage, saveTemplateDamage} from "./inline-damage.mjs";
-import {snapshotDamageFormulas} from "./damage-formulas.mjs";
+import {applyDamageFormula, damageRulesForTarget, sharedDamageRules, snapshotDamageFormulas} from "./damage-formulas.mjs";
 import {buildRollRequest, configureRollRequest, generateRollRequest, installRollRequests, openBoundRollRequest, openRollRequest, postApplicationRequest, renderRollRequest, rollRequestedTrait} from "./requests.mjs";
 import {migrateRollRequestLibrary, openRollRequestLibrary} from "./request-library.mjs";
 import {powerRollModifier, setPowerPreparation} from "./power-rolls.mjs";
@@ -32,11 +36,15 @@ import {registerTileLights} from "./light.mjs";
 import {activeVisorTint, registerSenseVision} from "./sense-vision.mjs";
 import {installEffectVisibility} from "./visibility.mjs";
 import {registerOnsets} from "./onset.mjs";
-import {registerFreeAttackPreset} from "./roll-flags.mjs";
+import {damageFlagsFromAttack, registerFreeAttackPreset, withGrantedRollFlags} from "./roll-flags.mjs";
 import {renderChatFlags} from "./chat-flags.mjs";
 import {decorateEffectIcon, installEffectPanels, onEffectIconClick, removeLinkedDocument} from "./effect-panels.mjs";
 import {registerEffectChat} from "./effect-chat.mjs";
 import {registerCounterEffects} from "./counter-effects.mjs";
+import {registerDamageHistory} from "./damage-history.mjs";
+import {regenerationRules, regenerationStatus, registerRegeneration} from "./regeneration.mjs";
+import {configureRegeneration} from "./regeneration-config.mjs";
+import {defensePredicate} from "./defense-flags.mjs";
 
 class EffectTemplateData extends foundry.abstract.TypeDataModel {
   static defineSchema() { return {description: new foundry.data.fields.HTMLField()}; }
@@ -58,7 +66,7 @@ Hooks.once("init", () => {
   game.settings.registerMenu(MODULE_ID, "flags", {name: sbsI18n("swade-better-effects.UI.Flaglibrary_944c5ba1fc"), label: sbsI18n("swade-better-effects.UI.Manageeffectflags_b307b6b6a0"), hint: sbsI18n("swade-better-effects.UI.Createandmanagethesharedflags_1383db8478"),
     icon: "fa-solid fa-tags", type: FlagLibrary, restricted: true});
   CONFIG.queries[`${MODULE_ID}.resolveDamage`] = openDamageRequest;
-  registerFlagHooks(); registerRollHooks();
+  registerDamageTypes(); registerFlagHooks(); registerRollHooks();
   installRestrictions();
   registerItemGrants();
   registerImmunityNotices();
@@ -73,6 +81,8 @@ Hooks.once("init", () => {
   registerEffectChat();
   registerOnsets();
   registerCounterEffects();
+  registerDamageHistory();
+  registerRegeneration();
   registerTileLights();
   registerSenseVision();
   registerApplications();
@@ -98,12 +108,15 @@ Hooks.once("setup", async () => {
   Hooks.on("renderActiveEffectWizard", app => {
     if (app.constructor === NativeWizard && app.document?.isOwner) { app.close(); openAegis(app.document); }
   });
-  game.modules.get(MODULE_ID).api = Object.freeze({supportsWeaponDamageRules: true, normalizeFlag, normalizeFlags, testPredicate, resolveDamage, collectRules, prepareDamage,
-    openAegis, editEffectSource, applyEffectTemplate, applyToSelected, resolveMessageDamage, tagRoll, getFlags: documentFlags, catalogFlags, getRollContext: messageContext, resolveTrait, traitAdjustment,
+  game.modules.get(MODULE_ID).api = Object.freeze({supportsWeaponDamageRules: true, normalizeFlag, normalizeFlags, normalizePattern,
+    damageAP, setRollContext, cleanRollNote, criticalFailure, effectApplicationData, applyDamageFormula, damageRulesForTarget, sharedDamageRules,
+    testPredicate, resolveDamage, collectRules, prepareDamage, resolveObjectStats, regenerationRules, regenerationStatus, configureRegeneration, defensePredicate, changeSignature,
+    openAegis, editEffectSource, applyEffectTemplate, applyToSelected, resolveMessageDamage, tagRoll, getFlags: documentFlags, catalogFlags, pickDamageType, inferredDamageFlags, getRollContext: messageContext, resolveTrait, traitAdjustment,
     openFlagLibrary: () => new FlagLibrary().render({force: true}), openOpposedRoll, castingTraitOpposition, managesAttackRows, openRollRequest, openBoundRollRequest, openRollRequestLibrary, rollRequestedTrait,
     buildRollRequest, configureRollRequest, generateRollRequest, postApplicationRequest, makeRollContext: makeContext, refreshPowerTrappings, powerRollModifier, setPowerPreparation, effectCatalog, pickEffect,
     saveTemplateDamage, inlineDamageMessage, rollInlineDamage, openCombatAbilities, snapshotItemApplications, runDefensiveApplications, activeVisorTint,
-    filterSuppressedModifiers, applyAutomaticDamage, automaticDamageCardUpdates, recordDamageResolution, snapshotDamageFormulas, renderChatFlags,
+    filterSuppressedModifiers, applyAutomaticDamage, automaticDamageCardUpdates, damageFlagsFromAttack, withGrantedRollFlags,
+    recordDamageResolution, snapshotDamageFormulas, renderChatFlags,
     decorateEffectIcon, onEffectIconClick, removeLinkedDocument});
   await foundry.applications.handlebars.loadTemplates([`${TEMPLATE}/damage-summary.hbs`, `${TEMPLATE}/effect-reference.hbs`]);
 });

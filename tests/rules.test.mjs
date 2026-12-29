@@ -1,11 +1,27 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {normalizeFlag, normalizeFlags, validatePredicate, testPredicate, emptyPredicate, changeSignature, conditionFor, resolveDamage, resolveTrait, calculateWounds, isOwnerCondition} from "../scripts/rules.mjs";
+import {bindConditions, normalizeFlag, normalizeFlags, validatePredicate, testPredicate, emptyPredicate, changeSignature, conditionFor, resolveDamage, resolveTrait, calculateWounds, isOwnerCondition} from "../scripts/rules.mjs";
 import {changeGroups} from "../scripts/change-presets.mjs";
+import {defensePredicate, splitDefensePredicate} from "../scripts/defense-flags.mjs";
 
 const flag = (name, source = "roll") => ({op: "flag", source, flag: name});
 const rule = (selector, value, predicate = emptyPredicate(), type = "add", extra = {}) => ({selector, type, value, predicate, ...extra});
 const resolve = extra => resolveDamage({damage: 12, toughness: 6, armor: 2, ap: 0, context: {hasRoll: true, roll: ["fire"], target: [], attacker: [], item: []}, ...extra});
+
+test("defense shortcuts match any of the incoming flags and preserve existing conditions", () => {
+  const predicate = defensePredicate("Fire, damage-cold, poison-*, fire");
+  assert.equal(resolve({defenderRules: [rule("resistance", 4, predicate, "subtract")]}).damage, 8);
+  assert.equal(testPredicate(predicate, {hasRoll: true, roll: ["poison-cloud"]}), true);
+  assert.equal(testPredicate(predicate, {hasRoll: true, roll: ["silver"], target: ["fire"]}), false);
+  assert.equal(splitDefensePredicate(predicate).defenseFlags, "fire, damage-cold, poison-*");
+  const legacy = {op: "all", children: [flag("fire"), {op: "not", child: flag("broken", "actor")}]};
+  const draft = splitDefensePredicate(legacy);
+  const saved = defensePredicate(draft.defenseFlags, draft.predicate);
+  assert.equal(testPredicate(saved, {hasRoll: true, roll: ["fire"], actor: ["broken"]}), false);
+  assert.equal(testPredicate(saved, {hasRoll: true, roll: ["fire"], actor: []}), true);
+  const reopened = splitDefensePredicate(saved);
+  assert.deepEqual(defensePredicate(reopened.defenseFlags, reopened.predicate), saved);
+});
 
 test("translated labels do not change preset keys or roll behavior", t => {
   const previous = globalThis.game;
@@ -173,4 +189,20 @@ test("already Shaken, Hardy, wound cap, and Heavy Armor", () => {
   assert.equal(calculateWounds({damage: 6, effectiveToughness: 6, shaken: true, hardy: true}).wounds, 0);
   assert.equal(calculateWounds({damage: 100, effectiveToughness: 6, woundCap: true}).wounds, 4);
   assert.deepEqual(calculateWounds({damage: 100, effectiveToughness: 6, immune: true}), {wounds: 0, status: "none"});
+});
+test("Cyrillic names and wildcard conditions use the same normalized flags", () => {
+  assert.equal(normalizeFlag("Оглушён"), "оглушен");
+  assert.equal(testPredicate({op: "flag", source: "roll", flag: "Оглуш*"}, {hasRoll: true, roll: ["оглушен"]}), true);
+});
+
+test("rule bindings follow distinct object values through reorders and isolate ambiguous edits", () => {
+  const grant = uuid => ({key: "sbe.addItem", type: "add", value: {uuid, equipStatus: 3}});
+  const sword = grant("Item.Sword"), shield = grant("Item.Shield");
+  const other = {key: "system.stats.toughness.armor", type: "add", value: 2};
+  const bindings = [sword, shield, other].map((change, index) => ({id: String(index), signature: changeSignature(change),
+    predicate: {op: "flag", source: "actor", flag: `flag-${index}`}}));
+  assert.notEqual(bindings[0].signature, bindings[1].signature);
+  assert.deepEqual(bindConditions([other, shield, sword], bindings).map(entry => entry.id), ["2", "1", "0"]);
+  assert.deepEqual(bindConditions([grant("Item.Other"), shield, other], bindings).map(entry => entry?.id), [undefined, "1", "2"]);
+  assert.equal(bindConditions([grant("Item.Other"), shield, other], bindings)[0], null);
 });

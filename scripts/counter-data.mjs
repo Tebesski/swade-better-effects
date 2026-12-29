@@ -28,3 +28,16 @@ export function nextCounter(state, {delta, value}) {
   // Existing overflow is left to SWADE. A decrement can still reduce it one point at a time.
   return Math.max(0, Math.min(Math.max(state.max, state.value), value ?? state.value + delta));
 }
+
+// Recovery has no source in SWADE. Consume reversible contributions first so
+// replacing a result does not heal a second point after that result was healed.
+export function consumeCounterReceipts(receipts, counter, recovered) {
+  if (!(recovered > 0)) return;
+  for (const receipt of receipts.slice().reverse()) {
+    const used = Math.min(recovered, receipt[counter] ?? 0);
+    if (!used) continue;
+    receipt[counter] -= used;
+    recovered -= used;
+    if (!recovered) break;
+  }
+}

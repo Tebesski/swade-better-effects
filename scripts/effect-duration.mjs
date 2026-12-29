@@ -1,5 +1,7 @@
 import {MODULE_ID} from "./constants.mjs";
 
+const completedPacks = "roundDurationMigratedPacks";
+
 function preservesDuration(effect) {
   const power = effect.flags?.["swade-better-powers"];
   return Boolean(power?.timedPower || power?.powerTimer || power?.preserveDurationUnits);
@@ -23,6 +25,7 @@ function normalizeEmbedded(data) {
 }
 
 export function registerEffectDurations() {
+  game.settings.register(MODULE_ID, completedPacks, {scope: "world", config: false, type: Array, default: []});
   Hooks.on("preCreateActiveEffect", effect => {
     if (!preservesDuration(effect) && needsRounds(effect.duration?.units)) effect.updateSource({"duration.units": "rounds"});
   });
@@ -55,14 +58,22 @@ export function registerEffectDurations() {
       for (const scene of game.scenes) for (const token of scene.tokens) {
         if (!token.actorLink && hasEmbeddedDuration(token._source.delta, usesSeconds)) await migrate(token.actor);
       }
+      const completed = new Set(game.settings.get(MODULE_ID, completedPacks));
+      const initialSize = completed.size;
       for (const pack of game.packs) {
-        if (pack.locked || !["Actor", "Item"].includes(pack.documentName)) continue;
+        if (pack.locked || completed.has(pack.collection) || !["Actor", "Item"].includes(pack.documentName)) continue;
         try {
-          for (const document of await pack.getDocuments()) await migrate(document);
+          // Yield between batches so a large world pack cannot block the client.
+          const ids = [...(await pack.getIndex()).keys()];
+          for (let start = 0; start < ids.length; start += 100) {
+            for (const document of await pack.getDocuments({_id__in: ids.slice(start, start + 100)})) await migrate(document);
+          }
+          completed.add(pack.collection);
         } catch (error) {
           console.error(`${MODULE_ID} | Effect duration conversion: ${pack.collection}`, error);
         }
       }
+      if (completed.size !== initialSize) await game.settings.set(MODULE_ID, completedPacks, [...completed]);
     } catch (error) { console.error(`${MODULE_ID} | Effect duration conversion`, error); }
   });
 }

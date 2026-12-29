@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {counterState, effectCounter, nextCounter} from "../scripts/counter-data.mjs";
+import {consumeCounterReceipts, counterState, effectCounter, nextCounter} from "../scripts/counter-data.mjs";
 import {effectLevel, effectLevelFlag, effectLevelLimit, stackableEffect} from "../scripts/effect-levels.mjs";
 import {effectFlags} from "../scripts/flag-changes.mjs";
 import {MODULE_ID} from "../scripts/constants.mjs";
@@ -28,4 +28,10 @@ test("adjustment respects capacity while allowing existing overflow to heal", ()
   assert.equal(nextCounter({max: 3, value: 4}, {delta: -1}), 3);
   assert.equal(nextCounter({max: 3, value: 1}, {delta: -1}), 0);
   assert.equal(nextCounter({max: 2, value: 2}, {value: 0}), 0);
+});
+
+test("healing consumes a lingering contribution once without changing other counters", () => {
+  const receipts = [{id: "first", wounds: 1, fatigue: 1}, {id: "second", wounds: 2}];
+  consumeCounterReceipts(receipts, "wounds", 2);
+  assert.deepEqual(receipts, [{id: "first", wounds: 1, fatigue: 1}, {id: "second", wounds: 0}]);
 });

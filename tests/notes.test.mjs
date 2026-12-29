@@ -58,7 +58,7 @@ test("attacker notes deduplicate across targets and incoming notes belong to the
   assert.equal(resolveRollNotes({context: {...context, rollType: "damage"}, attackerNotes: notes, targets}).length, 0);
 });
 test("opposed roll notes can match source flags without inheriting its attack classification", () => {
-  const opposed = {...context, roll: [...context.roll, "grapple", "opposed"], rollKinds: ["trait", "skill", "opposed"]};
+  const opposed = {...context, roll: [...context.roll, "opposed"], opposed: ["grapple"], rollKinds: ["trait", "skill", "opposed"]};
   assert.equal(resolveRollNotes({context: opposed, attackerNotes: [note("global:attack")]}).length, 0);
-  assert.equal(resolveRollNotes({context: opposed, attackerNotes: [note("skill:Athletics", {predicate: {op: "flag", source: "roll", flag: "grapple"}})]}).length, 1);
+  assert.equal(resolveRollNotes({context: opposed, attackerNotes: [note("skill:Athletics", {predicate: {op: "flag", source: "opposed", flag: "grapple"}})]}).length, 1);
 });

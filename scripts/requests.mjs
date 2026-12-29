@@ -8,8 +8,8 @@ import {opposedResult} from "./opposed-context.mjs";
 import {opposedTN} from "./opposed.mjs";
 import {openRollRequestLibrary, registerRollRequestSettings, savedRollRequests, saveRollRequest} from "./request-library.mjs";
 import {lingeringDamageRoll, openDamageRequest} from "./damage.mjs";
-import {damageResolution, lingeringDamageMessage} from "./inline-damage.mjs";
-import {lingeringRollAction} from "./lingering.mjs";
+import {damageResolution, lingeringDamageMessage, revertDamageResolution} from "./inline-damage.mjs";
+import {lingeringRerollPending, lingeringRollAction} from "./lingering.mjs";
 import {rollRestricted} from "./restrictions.mjs";
 import {refreshMountedChatMessage} from "./chat-flags.mjs";
 
@@ -254,7 +254,7 @@ export async function rollRequestedTrait(message, actorUuid) {
   return performRequestedTrait(message, request, actor, token);
 }
 
-export function performRequestedTrait(message, request, actor, token, lingering = false, application = false) {
+export function performRequestedTrait(message, request, actor, token, lingering = false, application = false, rerollId) {
   const options = {effectFlags: request.flags, sbeRequest: {...structuredClone(request), messageUuid: message.uuid, tokenUuid: token?.uuid ?? null, whisper: [...message.whisper]},
     title: sbsI18n("swade-better-effects.UI.TN_40a8723f1a", {p0: (request.name), p1: (request.targetNumber)}), flavour: `${foundry.utils.escapeHTML(request.name)} · TN ${request.targetNumber}`};
   if (lingering) {
@@ -262,12 +262,13 @@ export function performRequestedTrait(message, request, actor, token, lingering 
     options.sbeRequest.lingering = true;
     options.sbeRequest.actorUuid = actor.uuid;
     options.sbeRequest.whisper = [];
+    if (rerollId) options.sbeRequest.rerollId = rerollId;
   }
   if (application) options.sbeRequest.application = true;
   const opposition = message.getFlag(MODULE_ID, "lingeringRequest")?.opposition;
   if (opposition) {
     options.sbeRequest.opposition = opposition;
-    options.effectFlags = [...request.flags, ...opposition.flags, "opposed"];
+    options.effectFlags = [...request.flags, "opposed"];
   }
   if (lingering) {
     options.effectFlags = lingeringRollFlags(options.effectFlags, !!opposition);
@@ -364,7 +365,7 @@ function renderLingeringControls(message, summary, context) {
   let busy = false;
   const refresh = () => {
     const latest = effect.getFlag(MODULE_ID, "lingeringState");
-    for (const button of controls.children) button.disabled = busy || latest?.rerollPending
+    for (const button of controls.children) button.disabled = busy || lingeringRerollPending(latest)
       || latest?.resultUuid !== message.uuid;
   };
   const button = document.createElement("button");
@@ -373,7 +374,7 @@ function renderLingeringControls(message, summary, context) {
   button.addEventListener("click", async () => {
     if (busy) return;
     busy = true; refresh();
-    let claimed = false;
+    let claimed;
     let spent = false;
     try {
       const bennies = actor.system.bennies?.value ?? 0;
@@ -398,18 +399,23 @@ function renderLingeringControls(message, summary, context) {
         await actor.spendBenny(); spent = true;
       }
       const token = binding.tokenUuid ? foundry.utils.fromUuidSync(binding.tokenUuid) : null;
-      const roll = await performRequestedTrait(request, request.getFlag(MODULE_ID, "rollRequest"), actor, token, true);
+      const roll = await performRequestedTrait(request, request.getFlag(MODULE_ID, "rollRequest"), actor, token, true, false, claimed);
       if (!roll) {
         if (spent) { await actor.getBenny(); spent = false; }
-        await lingeringRollAction(message, "cancel");
+        await lingeringRollAction(message, "cancel", claimed);
       }
     } catch (error) {
-      if (claimed) await lingeringRollAction(message, "cancel").catch(() => {});
+      if (claimed) {
+        const cancelled = await lingeringRollAction(message, "cancel", claimed).catch(() => false);
+        if (cancelled && spent) await actor.getBenny();
+      }
       ui.notifications.error(error.message, {console: true});
     } finally { busy = false; refresh(); }
   });
   controls.append(button);
   refresh();
+  if (lingeringRerollPending(state)) setTimeout(() => { if (controls.isConnected) refresh(); },
+    Math.max(0, state.rerollPending.expiresAt - Date.now()) + 10);
   summary.after(controls);
 }
 
@@ -438,15 +444,24 @@ function renderLingeringResult(message, summary) {
     note.append(details);
     const tokenUuid = damage.context.targetUuids[0];
     const token = tokenUuid ? foundry.utils.fromUuidSync(tokenUuid) : null;
-    if (game.user.isGM && token?.actor?.isOwner) {
+    if (game.user.isGM && token?.actor?.isOwner && !result.replaced) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = sbsI18n("swade-better-effects.UI.ResolveDamage_4fca3904bf");
       const resolvedDamage = lingeringDamageMessage(message, token, damage.roll);
-      button.disabled = !!damageResolution(resolvedDamage, token)?.final;
+      const resolution = resolvedDamage && damageResolution(resolvedDamage, token);
+      button.disabled = !resolvedDamage || !!resolution?.final;
       button.addEventListener("click", () => openDamageRequest({messageUuid: message.uuid, tokenUuid})
         .catch(error => ui.notifications.error(error.message, {console: true})));
       note.append(button);
+      if (resolution?.undo && resolution.final) {
+        const revert = document.createElement("button");
+        revert.type = "button";
+        revert.textContent = sbsI18n("SBE.RevertLingeringDamage");
+        revert.addEventListener("click", () => revertDamageResolution(resolvedDamage, token, resolution.resultKey)
+          .catch(error => ui.notifications.error(error.message, {console: true})));
+        note.append(revert);
+      }
     }
   }
   if (note.childElementCount) summary.after(note);

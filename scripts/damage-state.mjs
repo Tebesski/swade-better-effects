@@ -1,12 +1,15 @@
 import {t} from "./i18n.mjs";
-import {MODULE_ID} from "./constants.mjs";
+import {MODULE_ID, REGENERATION_SUPPRESSED} from "./constants.mjs";
 
 const combatModule = "swade-better-combat";
 const wounds = actor => actor.system._source?.wounds?.value ?? actor.system.wounds?.value;
 const statusState = effect => effect ? {
   disabled: effect._source.disabled,
   overlay: effect._source.flags?.core?.overlay ?? null,
-  fatal: effect._source.flags?.[combatModule]?.fatal ?? null
+  fatal: effect._source.flags?.[combatModule]?.fatal ?? null,
+  ...(effect.flags?.[MODULE_ID]?.[REGENERATION_SUPPRESSED] ? {
+    duration: structuredClone(effect._source.duration), start: structuredClone(effect._source.start)
+  } : {})
 } : null;
 const combatantState = entry => ({defeated: entry.defeated, automated: entry.flags?.[combatModule]?.incapacityDefeat ?? null});
 const sameState = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -22,9 +25,13 @@ function restoreFlag(update, path, key, before, after) {
 export function damageState(actor, applicationId) {
   const statuses = ["shaken", "incapacitated", "prone", "bleeding-out", CONFIG.specialStatusEffects.DEFEATED];
   const effects = new Map();
+  const sources = new Map();
   for (const effect of actor.effects) {
     if (fromApplication(effect, applicationId)) continue;
-    if (statuses.some(status => effect.statuses.has(status))) effects.set(effect.id, statusState(effect));
+    if (effect.flags?.[MODULE_ID]?.[REGENERATION_SUPPRESSED] || statuses.some(status => effect.statuses.has(status))) {
+      effects.set(effect.id, statusState(effect));
+      sources.set(effect.id, effect.toObject?.() ?? structuredClone(effect._source));
+    }
   }
   const combatants = new Map();
   for (const combat of game.combats ?? []) {
@@ -32,7 +39,7 @@ export function damageState(actor, applicationId) {
       if (entry.actor?.uuid === actor.uuid) combatants.set(entry.uuid, combatantState(entry));
     }
   }
-  return {wounds: wounds(actor), effects, combatants};
+  return {wounds: wounds(actor), effects, sources, combatants};
 }
 
 export function damageChange(actor, before, applicationId) {
@@ -42,6 +49,9 @@ export function damageChange(actor, before, applicationId) {
     return sameState(prior, state) ? [] : [{id, before: prior, after: state}];
   });
   const effects = changed(before.effects, after.effects);
+  for (const [id, state] of before.effects) {
+    if (!after.effects.has(id)) effects.push({id, before: state, after: null, removedSource: before.sources?.get(id)});
+  }
   const combatants = changed(before.combatants, after.combatants);
   if (before.wounds === after.wounds && !effects.length && !combatants.length) return;
   return {actorUuid: actor.uuid, wounds: {before: before.wounds, after: after.wounds}, effects, combatants,
@@ -57,10 +67,13 @@ export async function restoreDamageState(actor, damage) {
     || entries.some(([entry, change]) => !entry || entry.actor?.uuid !== actor.uuid
       || !sameState(combatantState(entry), change.after))) throw stale();
 
-  const updates = damage.effects.filter(change => change.before).map(({id, before, after}) => {
+  const missing = damage.effects.filter(change => change.before && !change.after);
+  if (missing.some(change => !change.removedSource)) throw stale();
+  const updates = damage.effects.filter(change => change.before && change.after).map(({id, before, after}) => {
     const update = {_id: id, disabled: before.disabled};
     restoreFlag(update, "flags.core", "overlay", before.overlay, after.overlay);
     restoreFlag(update, `flags.${combatModule}`, "fatal", before.fatal, after.fatal);
+    if (before.duration) Object.assign(update, {duration: before.duration, start: before.start});
     return update;
   });
   const removals = damage.effects.filter(change => !change.before).map(change => change.id);
@@ -74,7 +87,7 @@ export async function restoreDamageState(actor, damage) {
     }
     const update = {_id: effect.id, disabled: before.disabled};
     restoreFlag(update, `flags.${combatModule}`, "damageBleedingBefore", null, before);
-    for (const key of ["bleedingStart", "lastBleedingRoll", "damageApplicationId"]) {
+    for (const key of ["bleedingStart", "lastBleedingRoll", "bleedingSource", "damageApplicationId"]) {
       restoreFlag(update, `flags.${combatModule}`, key, before[key], flags[key] ?? null);
     }
     updates.push(update);
@@ -89,6 +102,8 @@ export async function restoreDamageState(actor, damage) {
   }
   if (updates.length) await actor.updateEmbeddedDocuments("ActiveEffect", updates, options);
   if (removals.length) await actor.deleteEmbeddedDocuments("ActiveEffect", removals, options);
+  if (missing.length) await actor.createEmbeddedDocuments("ActiveEffect",
+    missing.map(change => ({...change.removedSource, _id: change.id})), {...options, keepId: true});
   if (wounds(actor) !== damage.wounds.before
     || damage.effects.some(change => !sameState(statusState(actor.effects.get(change.id)), change.before))
     || removals.some(id => actor.effects.get(id))
@@ -101,7 +116,13 @@ export async function applyDamageWounds(actor, token, incoming, options) {
   if (typeof combat?.applyWounds === "function") return combat.applyWounds(actor, token, incoming, options);
   const {value, max} = actor.system.wounds;
   const total = value + incoming;
-  await actor.update({"system.wounds.value": Math.min(max, total)});
+  const message = options?.message;
+  const context = message?.getFlag?.(MODULE_ID, "context");
+  await actor.update({"system.wounds.value": Math.min(max, total)}, message ? {betterCombatSfx: {
+    messageId: message.id, targetUuid: token?.uuid, sourceUuid: context?.tokenUuid, itemUuid: context?.itemUuid,
+    rollFlags: options.damageFlags ?? context?.roll, targetFlags: options.damageTargetFlags,
+    rollContext: context && {actorUuid: context.actorUuid, itemUuid: context.itemUuid, attacker: context.attacker, item: context.item}
+  }} : {});
   if (total <= max) return;
   if (!actor.statuses.has("incapacitated")) await actor.toggleActiveEffect("incapacitated", {active: true});
   const defeated = CONFIG.specialStatusEffects.DEFEATED;

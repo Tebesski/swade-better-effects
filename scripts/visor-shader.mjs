@@ -94,18 +94,22 @@ export const visorFragmentShader = `
     vec2 local = mod(pixel, spacing);
     float frame = floor(uTime * 24.0);
     vec2 seed = cell + vec2(frame, frame * 0.37);
+    float row = mix(2.0, spacing.y - 2.0, noise(seed + 29.0));
+    float rowDistance = abs(local.y - row);
+    // Even the widest streak contributes zero outside this strip.
+    if (rowDistance >= 1.55) return 0.0;
     float bias = uVcrTape.x * 2.0 - 1.0;
     float density = (0.06 + 0.67 * age) * (1.0 + 0.84 * bias * (2.0 * height - 1.0));
     if (noise(seed) > min(density, 0.94)) return 0.0;
 
     float length = mix(12.0, 69.0, noise(seed + 5.0)) * mix(0.55, 1.15, age);
     float start = (spacing.x - length) * noise(seed + 13.0);
-    float row = mix(2.0, spacing.y - 2.0, noise(seed + 29.0));
     float progress = (local.x - start) / length;
     if (progress < 0.0 || progress > 1.0) return 0.0;
     if (noise(seed + 41.0) > 0.5) progress = 1.0 - progress;
     float width = mix(1.55, 0.45, progress);
-    float line = 1.0 - smoothstep(0.25, width, abs(local.y - row));
+    if (rowDistance >= width) return 0.0;
+    float line = 1.0 - smoothstep(0.25, width, rowDistance);
     float dropout = noise(seed + vec2(floor(local.x * 0.4), 61.0));
     return line * (1.0 - progress * 0.88) * mix(0.14, 1.0, dropout);
   }

@@ -131,9 +131,18 @@ try {
   }, prefix);
   await gm.locator('[data-action="tab"][data-tab="properties"]').click();
   assert.equal(await gm.evaluate(() => !!smoke.weapon.sheet.element.querySelector(".sbe-tags-field").nextElementSibling.querySelector('[name="system.trademark"]')), true);
-  await gm.locator(".sbe-tags-field input").fill("Fire, Cold Iron, FIRE");
-  await gm.locator(".sbe-tags-field input").press("Tab");
-  await gm.waitForFunction(() => smoke.weapon.getFlag("swade-better-effects", "tags")?.length === 2);
+  const weaponFlagsField = gm.locator(".sbe-tags-field");
+  await weaponFlagsField.locator("input[type=text]").fill("Fire, Cold Iron: FIRE, discard");
+  await weaponFlagsField.getByRole("button", {name: "Remove discard", exact: true}).click();
+  await weaponFlagsField.getByRole("button", {name: "Edit cold-iron", exact: true}).click();
+  const badgeEntry = weaponFlagsField.getByRole("textbox", {name: "Edit cold-iron", exact: true});
+  assert.equal(await weaponFlagsField.locator('.sbe-flag-badge-field > input[type="text"]').inputValue(), "");
+  await badgeEntry.fill("Cold Steel");
+  await badgeEntry.press("Enter");
+  await gm.waitForFunction(() => {
+    const flags = smoke.weapon.getFlag("swade-better-effects", "tags");
+    return flags?.length === 2 && flags.includes("cold-steel") && flags.includes("fire");
+  });
   await gm.evaluate(async () => {
     await smoke.weapon.sheet.close(); const data = smoke.weapon.toObject(); delete data._id;
     [smoke.ownedWeapon] = await smoke.actor.createEmbeddedDocuments("Item", [data]);
@@ -142,7 +151,7 @@ try {
   await gm.getByRole("button", {name: "Roll", exact: true}).click();
   await gm.evaluate(async () => { await smoke.rolling; smoke.weaponMessage = game.messages.contents.at(-1); });
   const weaponFlags = await gm.evaluate(() => smoke.weaponMessage.getFlag("swade-better-effects", "context").roll);
-  assert.ok(["cold-iron", "fire", "werewolf", "weapon", "damage"].every(flag => weaponFlags.includes(flag)));
+  assert.ok(["cold-steel", "fire", "werewolf", "weapon", "damage"].every(flag => weaponFlags.includes(flag)));
   pass("weapon Properties flags normalize and survive SWADE's normal roll dialog");
 
   const fireUuid = await roll(gm, 12);

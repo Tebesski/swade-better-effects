@@ -14,20 +14,29 @@ import {inferLingeringSource, rollLingeringOpposition} from "./lingering-opposit
 import {lingeringRollFlags} from "./request-data.mjs";
 import {sendTurnMessages} from "./effect-chat.mjs";
 import {effectCounter} from "./counter-data.mjs";
+import {applyLingeringCounters, finishLingeringCounters} from "./counter-effects.mjs";
+import {blockImmuneEffect} from "./immunity-notices.mjs";
+import {damageResolution, lingeringDamageMessage} from "./inline-damage.mjs";
 
 const pending = new Map();
 const stateKey = "lingeringState";
 const markerKey = "lingeringProgress";
 const resultQuery = `${MODULE_ID}.lingeringResult`;
+const rerollTimeout = 120_000;
 
-export async function lingeringRollAction(message, action) {
+export function lingeringRerollPending(state) {
+  const claim = state?.rerollPending;
+  return !!claim?.id && claim.expiresAt > Date.now() && !!game.users.get(claim.userId)?.active;
+}
+
+export async function lingeringRollAction(message, action, claimId) {
   const gm = game.users.activeGM;
   if (!gm) throw new Error(sbsI18n("swade-better-effects.UI.AconnectedGMisneededto_052ba0a3c7"));
-  const data = {messageUuid: message.uuid, action};
+  const data = {messageUuid: message.uuid, action, claimId};
   return gm.isSelf ? handleRollAction(data, {user: game.user}) : gm.query(resultQuery, data);
 }
 
-async function handleRollAction({messageUuid, action}, {user}) {
+async function handleRollAction({messageUuid, action, claimId}, {user}) {
   if (!game.user.isActiveGM) return;
   const message = foundry.utils.fromUuidSync(messageUuid);
   if (!message || !isTraitMessage(message)) throw new Error(sbsI18n("swade-better-effects.UI.Thislingeringrollisunavailable_c2973dcb60"));
@@ -40,15 +49,21 @@ async function handleRollAction({messageUuid, action}, {user}) {
     const state = effect?.getFlag(MODULE_ID, stateKey);
     if (!effect?.modifiesActor || !effect.actor.testUserPermission(user, "OWNER")
       || state?.requestId !== request.id || state.resultUuid !== message.uuid) throw new Error(sbsI18n("swade-better-effects.UI.Thislingeringresultisnolonger_ca45cdd036"));
-    if (action === "apply" && !state.rerollPending && !state.resolved) {
+    if (action === "apply" && !lingeringRerollPending(state) && !state.resolved) {
       await resolveRequest(message, context, request, data);
       return true;
     }
-    if (action === "reroll" && !state.rerollPending) {
-      await effect.setFlag(MODULE_ID, stateKey, {...state, rerollPending: true});
-      return true;
+    if (action === "reroll" && !lingeringRerollPending(state)) {
+      const token = data.tokenUuid && foundry.utils.fromUuidSync(data.tokenUuid);
+      const damage = token && lingeringDamageMessage(message, token);
+      if (damage && damageResolution(damage, token)?.state === "damaged") {
+        throw new Error(sbsI18n("SBE.RevertLingeringDamageFirst"));
+      }
+      const claim = {id: foundry.utils.randomID(), userId: user.id, expiresAt: Date.now() + rerollTimeout};
+      await effect.setFlag(MODULE_ID, stateKey, {...state, rerollPending: claim});
+      return claim.id;
     }
-    if (action === "cancel" && state.rerollPending) {
+    if (action === "cancel" && state.rerollPending?.id === claimId && state.rerollPending?.userId === user.id) {
       await effect.setFlag(MODULE_ID, stateKey, {...state, rerollPending: false});
       return true;
     }
@@ -57,9 +72,9 @@ async function handleRollAction({messageUuid, action}, {user}) {
 }
 
 function enqueue(effectUuid, work) {
-  const task = (pending.get(effectUuid) ?? Promise.resolve()).then(work)
-    .catch(error => console.error(`${MODULE_ID} | Lingering effect`, error))
+  const task = (pending.get(effectUuid) ?? Promise.resolve()).catch(() => {}).then(work)
     .finally(() => { if (pending.get(effectUuid) === task) pending.delete(effectUuid); });
+  void task.catch(error => console.error(`${MODULE_ID} | Lingering effect`, error));
   pending.set(effectUuid, task);
   return task;
 }
@@ -84,7 +99,8 @@ async function requestAtTurn(combat, combatant, timing, turn) {
       if (config.followingTurns && isApplicationTurn(applied, combat, combatant, turn)) return;
       const stored = effect.getFlag(MODULE_ID, stateKey);
       const state = stored?.effectUuid === effect.uuid ? stored : null;
-      if (state?.turnKey === turnKey || state?.rerollPending || (state?.requestId && !state.resolved && game.messages.has(state.requestId))) return;
+      if (state?.turnKey === turnKey || lingeringRerollPending(state)
+        || (!state?.rerollPending && state?.requestId && !state.resolved && game.messages.has(state.requestId))) return;
       const opposition = config.tnMode === "opposed" ? await rollLingeringOpposition(effect, config, combatant.token) : null;
       if (config.tnMode === "opposed" && !opposition) return;
       // The source roll may take time. Recheck that the parent still applies.
@@ -102,6 +118,8 @@ async function requestAtTurn(combat, combatant, timing, turn) {
         const posted = await postLingeringRequest(request, {effectUuid: effect.uuid, tokenUuid: token?.uuid ?? null, opposition},
           {id: requestId, name});
         if (!posted) throw new Error(sbsI18n("swade-better-effects.UI.Thelingeringrequestwasnotcreated_50dca9174e"));
+        await Promise.resolve(finishLingeringCounters(actor, state?.counterReceipt))
+          .catch(error => console.error(`${MODULE_ID} | Lingering counters`, error));
       } catch (error) {
         if (state) await effect.setFlag(MODULE_ID, stateKey, state);
         else await effect.unsetFlag(MODULE_ID, stateKey);
@@ -173,15 +191,17 @@ async function resolveRequest(message, context, request, data) {
   // A reroll replaces this turn's outcome, including any effects it granted.
   const previousEffects = (state.appliedUuids ?? []).map(uuid => foundry.utils.fromUuidSync(uuid)).filter(Boolean);
   for (const previous of previousEffects) await previous.delete();
+  await finishLingeringCounters(actor, state.counterReceipt, true);
   const appliedUuids = [];
-  await effect.setFlag(MODULE_ID, stateKey, {...state, resolved: true, progress, appliedUuids});
+  const counterSources = [];
+  await effect.setFlag(MODULE_ID, stateKey, {...state, resolved: true, progress, appliedUuids, counterReceipt: request.id});
   await request.update({[`flags.${MODULE_ID}.lingeringRequest.resolved`]: true}).catch(error => console.error(`${MODULE_ID} | Lingering request card`, error));
   for (const entry of outcomeEffects(outcome)) {
     try {
       const reference = await resolveOutcomeEffect(entry.uuid);
       if (!reference) throw new Error(sbsI18n("swade-better-effects.UI.Thelinkedeffectisunavailable_93b251ef57"));
       // Apply a fresh copy, including duration and flags, even if the source was disabled.
-      const applied = await actor.createEmbeddedDocuments("ActiveEffect", reference.effects.map(source => {
+      const sources = reference.effects.map(source => {
         const data = {...effectApplicationData(source, reference.source.uuid), disabled: false};
         const binding = inferLingeringSource(effect);
         if (binding) data.flags[MODULE_ID].lingeringSource = binding;
@@ -189,16 +209,20 @@ async function resolveRequest(message, context, request, data) {
         delete data.flags[MODULE_ID][LINGERING_PARENT];
         if (entry.removeWithParent) data.flags[MODULE_ID][LINGERING_PARENT] = effect.uuid;
         return data;
-      }));
-      if (!applied.length) throw new Error(sbsI18n("swade-better-effects.UI.Nolinkedeffectswerecreated_dee8e541bf"));
-      appliedUuids.push(...applied.filter(effect => !effectCounter(effect)).map(effect => effect.uuid));
-      summary.applied = [...(summary.applied ?? []), ...applied.map(effect => effect.name)];
+      });
+      const counters = sources.filter(source => effectCounter(source) && !blockImmuneEffect(actor, source));
+      counterSources.push(...counters);
+      const other = sources.filter(source => !effectCounter(source));
+      const applied = other.length ? await actor.createEmbeddedDocuments("ActiveEffect", other) : [];
+      appliedUuids.push(...applied.map(effect => effect.uuid));
+      summary.applied = [...(summary.applied ?? []), ...applied.map(effect => effect.name), ...counters.map(source => source.name)];
       if (entry.removeWithParent && !foundry.utils.fromUuidSync(effect.uuid)?.modifiesActor) await removeDependentEffects(effect);
     } catch (error) {
       summary.effectError = "The linked effect could not be applied.";
       console.error(`${MODULE_ID} | Lingering outcome effect`, error);
     }
   }
+  await applyLingeringCounters(actor, counterSources, request.id);
   await effect.setFlag(MODULE_ID, `${stateKey}.appliedUuids`, appliedUuids);
   if (ended) {
     await removeProgress(effect);
@@ -215,8 +239,8 @@ async function resolveRequest(message, context, request, data) {
 export function registerLingeringEffects() {
   CONFIG.queries[resultQuery] = handleRollAction;
   const appliedTurn = () => CONFIG.ActiveEffect.documentClass.getEffectStart();
-  Hooks.on("preCreateActiveEffect", effect => {
-    if (effect.actor) {
+  Hooks.on("preCreateActiveEffect", (effect, _data, options) => {
+    if (effect.actor && !options.revertingDamage) {
       const source = inferLingeringSource(effect);
       effect.updateSource({[`flags.${MODULE_ID}.${LINGERING_APPLIED_TURN}`]: appliedTurn(),
         ...(source ? {[`flags.${MODULE_ID}.lingeringSource`]: source} : {})});
@@ -253,10 +277,19 @@ export function registerLingeringEffects() {
     void enqueue(data.effectUuid, async () => {
       const effect = foundry.utils.fromUuidSync(data.effectUuid);
       const state = effect?.getFlag(MODULE_ID, stateKey);
-      if (!effect?.modifiesActor || state?.requestId !== request.id || (state.resolved && !state.rerollPending)
+      if (!effect?.modifiesActor || state?.requestId !== request.id
         || context.actorUuid !== effect.actor.uuid || context.request.actorUuid !== effect.actor.uuid
         || !effect.actor.testUserPermission(message.author, "OWNER")) return;
-      if (state.resultUuid && state.resultUuid !== message.uuid && !state.rerollPending) return;
+      if (state.resultUuid === message.uuid) {
+        if (state.resolved || lingeringRerollPending(state)) return;
+      } else if (context.request.rerollId) {
+        if (!lingeringRerollPending(state) || state.rerollPending.id !== context.request.rerollId
+          || state.rerollPending.userId !== message.author.id) return;
+      } else if (state.resolved || state.resultUuid) return;
+      const previous = state.resultUuid !== message.uuid && state.resultUuid && foundry.utils.fromUuidSync(state.resultUuid);
+      if (previous?.getFlag(MODULE_ID, "lingeringResult")) {
+        await previous.setFlag(MODULE_ID, "lingeringResult.replaced", true);
+      }
       await effect.setFlag(MODULE_ID, stateKey, {...state, resultUuid: message.uuid, rerollPending: false, resolved: false});
       // Refresh the result card after the GM accepts it as the current attempt.
       await message.setFlag(MODULE_ID, "lingeringReady", true);
@@ -267,6 +300,7 @@ export function registerLingeringEffects() {
   Hooks.on("updateChatMessage", (message, changes) => { if (changes.rolls) evaluateRequest(message); });
   Hooks.on("deleteActiveEffect", effect => {
     if (game.user.isActiveGM) void enqueue(effect.uuid, async () => {
+      await finishLingeringCounters(effect.actor, effect.getFlag(MODULE_ID, stateKey)?.counterReceipt);
       await removeProgress(effect);
       await removeDependentEffects(effect);
     });
@@ -276,6 +310,7 @@ export function registerLingeringEffects() {
     if (changes.disabled === true || changes.duration?.expired === true || changes["duration.expired"] === true
       || effect.getFlag(MODULE_ID, stateKey) && !effect.getFlag(MODULE_ID, "lingering")?.enabled) {
       void enqueue(effect.uuid, async () => {
+        await finishLingeringCounters(effect.actor, effect.getFlag(MODULE_ID, stateKey)?.counterReceipt);
         await removeProgress(effect);
         await removeDependentEffects(effect);
         if (effect.getFlag(MODULE_ID, stateKey)) await effect.unsetFlag(MODULE_ID, stateKey);
@@ -285,6 +320,7 @@ export function registerLingeringEffects() {
   Hooks.on("deleteItem", item => {
     if (!game.user.isActiveGM) return;
     for (const effect of item.effects) void enqueue(effect.uuid, async () => {
+      await finishLingeringCounters(item.actor, effect.getFlag(MODULE_ID, stateKey)?.counterReceipt);
       await removeProgress(effect);
       await removeDependentEffects(effect);
     });

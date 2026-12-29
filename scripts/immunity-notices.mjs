@@ -7,6 +7,8 @@ import {documentFlags, rollTarget} from "./flags.mjs";
 import {excludedFlags} from "./default-flags.mjs";
 import {isDamageMessage, isTraitMessage, messageContext} from "./roll-context.mjs";
 import {matchingDamageRules, matchesFlag, normalizeFlags, testPredicate} from "./rules.mjs";
+import {pendingOnset} from "./onset-data.mjs";
+import {withSuppressionScope} from "./flag-changes.mjs";
 
 // Only report flags from successful branches, including positive flags under
 // double negation. A matching owner/target condition alone names no roll flags.
@@ -60,7 +62,7 @@ function noticeForRoll(message, _options, userId) {
     if (!token.actor || (token.hidden && !game.user.isGM)) continue;
     const flags = immunityMatch(damageRulesForTarget(context, token.actor, token), {requireFlag: !damage});
     if (!flags) continue;
-    const line = game.i18n.format("SBE.ImmuneToRoll", {name: token.name, flags: flagText(flags)});
+    const line = game.i18n.format(damage ? "SBE.ImmuneToDamage" : "SBE.ImmuneToRoll", {name: token.name, flags: flagText(flags)});
     (token.hidden ? hidden : lines).push(line);
   }
   const audience = shouldDelegate ? message.whisper.filter(id => id !== author?.id) : [...message.whisper];
@@ -69,30 +71,55 @@ function noticeForRoll(message, _options, userId) {
   if (privateRecipients.length) announce(hidden, privateRecipients);
 }
 
-function noticeForEffect(effect, userId) {
-  if (game.user.id !== userId || !effect.modifiesActor || effect.pack || hiddenFromPlayers(effect)) return;
-  const actor = effect.actor;
-  if (!actor) return;
+export function blockedEffectNotice(actor, token, name, flags, {privateEffect = false, whisper = []} = {}) {
+  const tokens = token ? [token] : actor.getActiveTokens(false, true);
+  const hidden = privateEffect || tokens.length && tokens.every(token => token.hidden);
+  const line = game.i18n.format("SBE.BlockedEffect", {name: token?.name ?? actor.name, effect: name, flags: flagText(flags)});
+  if (hidden && !game.user.isGM) {
+    ui.notifications.warn(line);
+    return;
+  }
+  announce([line], hidden ? gmIds() : whisper);
+}
+
+export function effectApplicationImmunity(actor, effect) {
+  const defenses = [...actor.allApplicableEffects()].filter(defense => defense !== effect && !defense.disabled
+    && (defense._source.system?.changes?.some(change => change.key === "sbe.immunity")
+      || defense.flags[MODULE_ID]?.rules?.some?.(rule => rule.selector === "immunity")));
+  if (!defenses.length) return;
   const excluded = new Set(excludedFlags(effect));
-  const roll = normalizeFlags([...documentFlags(effect), ...effect.statuses]).filter(flag => !excluded.has(flag));
+  const document = effect.documentName ? effect : {...effect, documentName: "ActiveEffect"};
+  const roll = normalizeFlags([...documentFlags(document), ...(effect.statuses ?? [])]).filter(flag => !excluded.has(flag));
   if (!roll.length) return;
   const token = actor.token;
   const context = {hasRoll: true, roll};
   context.target = rollTarget(context, token, actor).flags;
-  const effects = [...actor.allApplicableEffects()].filter(defense => defense !== effect);
-  const defenderRules = collectEffectRules(effects, context.target);
+  const defenderRules = withSuppressionScope(actor, () => collectEffectRules(defenses, context.target));
   const flags = immunityMatch({context, defenderRules}, {requireFlag: true});
-  if (!flags) return;
-  const tokens = token ? [token] : actor.getActiveTokens(false, true);
-  const hidden = tokens.length && tokens.every(token => token.hidden);
-  const line = game.i18n.format("SBE.ImmuneToEffect", {name: token?.name ?? actor.name, effect: effect.name, flags: flagText(flags)});
-  announce([line], hidden ? [...new Set([...gmIds(), userId])] : []);
+  return flags || undefined;
+}
+
+export function blockImmuneEffect(actor, effect) {
+  const flags = effectApplicationImmunity(actor, effect);
+  if (!flags) return false;
+  const token = actor.token;
+  blockedEffectNotice(actor, token, effect.name, flags, {privateEffect: hiddenFromPlayers(effect)});
+  return true;
+}
+
+function preventImmuneEffect(effect, options, userId) {
+  if (game.user.id !== userId || options.revertingDamage || pendingOnset(effect)) return;
+  const actor = effect.parent;
+  if (actor?.documentName !== "Actor" || actor.pack || !blockImmuneEffect(actor, effect)) return;
+  return false;
 }
 
 export function registerImmunityNotices() {
   Hooks.on("createChatMessage", noticeForRoll);
-  Hooks.on("createActiveEffect", (effect, _options, userId) => noticeForEffect(effect, userId));
-  Hooks.on("updateActiveEffect", (effect, changes, _options, userId) => {
-    if (changes.disabled === false) noticeForEffect(effect, userId);
+  Hooks.on("preCreateActiveEffect", (effect, _data, options, userId) => {
+    if (!effect.disabled) return preventImmuneEffect(effect, options, userId);
+  });
+  Hooks.on("preUpdateActiveEffect", (effect, changes, options, userId) => {
+    if (effect.disabled && changes.disabled === false) return preventImmuneEffect(effect, options, userId);
   });
 }

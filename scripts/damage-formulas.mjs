@@ -4,15 +4,15 @@ import {collectEffectRules, collectRules} from "./effects.mjs";
 import {rollTarget} from "./flags.mjs";
 import {damageRuleKey, matchingDamageRules} from "./rules.mjs";
 import {rollFlagsAtTarget} from "./attack-range.mjs";
-import {withCalledShotFlags} from "./roll-flags.mjs";
+import {withCalledShotFlags, withGrantedRollFlags} from "./roll-flags.mjs";
 import {appendArcaneProtectionDamage, appendArcaneResistanceDamage} from "./arcane-resistance.mjs";
 
-export function damageRulesForTarget(context, actor, token) {
+export function damageRulesForTarget(context, actor, token, {item: explicitItem} = {}) {
   context = withCalledShotFlags(context);
   const roll = rollFlagsAtTarget(context, token?.document?.uuid ?? token?.uuid);
   if (roll !== context.roll) context = {...context, roll};
-  const {item, flags: target} = rollTarget(context, token, actor);
-  const resolvedContext = {...context, hasRoll: true, target};
+  const {item, flags: target} = rollTarget(context, token, actor, explicitItem);
+  const resolvedContext = withGrantedRollFlags({...context, hasRoll: true, target});
   const defenderRules = item ? collectEffectRules(item.effects, target)
     : collectRules(actor, undefined, target);
   if (!item) {
@@ -38,16 +38,22 @@ export function sharedDamageRules(context) {
   const targets = (context.targetUuids ?? []).map(uuid => foundry.utils.fromUuidSync(uuid)).filter(token => token?.actor);
   const matching = token => [...matchingDamageRules({...damageRulesForTarget(context, token?.actor, token), skipRolled: false})]
     .filter(rule => rule.selector.endsWith("-damage") && !rule.resolutionOnly);
-  const first = matching(targets[0]);
-  const otherTargets = targets.slice(1).map(token => matching(token).map(rule => damageRuleKey(rule)));
   // Apply only the common prefix. A later addition cannot move before a
   // target-specific multiply or override without changing the result.
   const shared = [];
-  for (const rule of first) {
+  for (const rule of matching(targets[0])) {
     const value = rule.formula ?? rule.value;
     if (!Number.isFinite(Number(value)) && !isDamageFormula(value)) break;
-    if (otherTargets.some(keys => keys[shared.length] !== damageRuleKey(rule))) break;
     shared.push(rule);
+  }
+  if (!shared.length) return shared;
+  const keys = shared.map(rule => damageRuleKey(rule));
+  for (const token of targets.slice(1)) {
+    const targetRules = matching(token);
+    let length = 0;
+    while (length < shared.length && targetRules[length] && damageRuleKey(targetRules[length]) === keys[length]) length++;
+    shared.length = length;
+    if (!length) break;
   }
   return shared;
 }
@@ -114,6 +120,7 @@ export async function snapshotDamageFormulas(message) {
   if (context?.rollType !== "damage") return;
   const rolled = [...(context.damageRulesInRoll ?? [])];
   const rules = context.attackerRules ?? [];
+  if (!rules.some(rule => rule.selector === "outgoing-damage" && (rule.formula || unrolledDamageFormula(rule)))) return;
   const evaluated = await Promise.all(rules.map(async rule => {
     if (rule.selector !== "outgoing-damage") return rule;
     const key = damageRuleKey(rule, "attacker");

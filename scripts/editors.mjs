@@ -1,7 +1,9 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {canSeeEffect, effectDisplayMode, hiddenFromPlayers, hidePrivateEffectRows, setEffectVisibility} from "./visibility.mjs";
-import {ADD_ITEM_KEY, APPLICATION_KEY, CHAT_MESSAGE_KEY, DEFENSES, EFFECT_TYPE, ICON, LIGHT_KEY, MAP_KEY, MODULE_ID, OPERATIONS, RESTRICT_KEY, SENSE_KEY, SUPPRESS_KEY, TEMPLATE} from "./constants.mjs";
-import {changeSignature, conditionFor, customChangeName, emptyPredicate, hasCondition, isOwnerCondition, needsContext, normalizeFlag, normalizeFlags, selectorForKey, validatePredicate} from "./rules.mjs";
+import {ADD_ITEM_KEY, APPLICATION_KEY, CHAT_MESSAGE_KEY, DAMAGE_TYPE_KEY, DEFENSES, EFFECT_TYPE, ICON, LIGHT_KEY, MAP_KEY, MODULE_ID, OBJECT_STATS, OPERATIONS, REGENERATION_KEY, RESTRICT_KEY, ROLL_FLAGS_KEY, SENSE_KEY, SUPPRESS_KEY, TEMPLATE} from "./constants.mjs";
+import {damageTypeFlag, pickDamageType} from "./damage-types.mjs";
+import {defensePredicate, splitDefensePredicate} from "./defense-flags.mjs";
+import {bindConditions, changeSignature, emptyPredicate, hasCondition, isOwnerCondition, needsContext, normalizeFlag, normalizeFlags, normalizePattern, selectorForKey, usesFlagSource, validatePredicate} from "./rules.mjs";
 import {mountPredicate} from "./predicate-ui.mjs";
 import {changeGroups} from "./change-presets.mjs";
 import {MODIFY_FLAG_KEY, suppressionFlags} from "./flag-changes.mjs";
@@ -21,6 +23,7 @@ import {ONSET_UNITS, onsetUnits, onsetValue, pendingOnset} from "./onset-data.mj
 import {effectLevel, hasLevelReference, levelValue, maximumLevel} from "./effect-levels.mjs";
 import {counterState, effectCounter} from "./counter-data.mjs";
 import {configureEffectChat, validateEffectChat} from "./effect-chat.mjs";
+import {configureRegeneration, regenerationConfig} from "./regeneration-config.mjs";
 
 let Wizard;
 const openEditors = new Map();
@@ -74,11 +77,16 @@ export function initializeWizard() {
         this.draft.duration = {value: null, units: "rounds", expiry: null};
         this.draft.transfer = true;
       }
-      this.rows = (this.draft.system.changes ?? []).map((change, index) => ({...change,
-        customName: customChangeName(change, index, data.conditions),
+      const changes = this.draft.system.changes ?? [];
+      const bindings = bindConditions(changes, data.conditions);
+      this.rows = changes.map((change, index) => ({...change,
+        ruleId: bindings[index]?.id ?? foundry.utils.randomID(),
+        needsReview: bindings[index] === null,
+        customName: bindings[index]?.customName ?? "",
         ...(change.key === ADD_ITEM_KEY ? {grant: readItemGrant(change.value)} : {}),
         ...(change.key.startsWith(NOTE_PREFIX) ? {key: noteBaseKey(change.key) ?? "", type: "note"} : {}), label: change.key,
-        predicate: structuredClone(conditionFor(change, index, data.conditions) ?? data.conditions?.[index]?.predicate ?? emptyPredicate())}));
+        predicate: structuredClone(bindings[index]?.predicate ?? emptyPredicate())}));
+      for (const row of this.rows) if (Object.hasOwn(DEFENSES, row.key)) Object.assign(row, splitDefensePredicate(row.predicate));
       this.editorKey = effect?.uuid ?? document.uuid;
       this.presetStates = {attribute: false, skill: false, derived: false, globalMod: false, other: false, better: false};
     }
@@ -117,6 +125,12 @@ export function initializeWizard() {
           this.capture();
           const row = this.rows[Number(target.closest("[data-index]").dataset.index)];
           const value = await configureEffectChat(row.value);
+          if (value && this.rows.includes(row) && this.rendered) { this.capture(); row.value = value; this.render(); }
+        },
+        editRegeneration: async function (_event, target) {
+          this.capture();
+          const row = this.rows[Number(target.closest("[data-index]").dataset.index)];
+          const value = await configureRegeneration(row.value);
           if (value && this.rows.includes(row) && this.rendered) { this.capture(); row.value = value; this.render(); }
         },
         deleteChange: function (_event, target) { this.capture(); this.rows.splice(Number(target.closest("[data-index]").dataset.index), 1); this.render(); },
@@ -169,7 +183,17 @@ export function initializeWizard() {
         this.nativeDefaultsApplied = true;
       }
       this.changeGroups = changeGroups(context);
-      const labels = new Map([...context.derivedPresets, ...this.changeGroups.all.flatMap(group => group.options)].map(p => [p.key, p.label]));
+      const objectPresets = Object.entries(OBJECT_STATS).map(([key, {label}]) => ({key, label: sbsI18n(label)}));
+      const breakingThings = game.modules.get("swade-better-setting");
+      const supportsObjectStats = breakingThings?.active && breakingThings.api?.breakingThings?.supportsItem?.(this.document);
+      if (supportsObjectStats) {
+        for (const preset of objectPresets) {
+          const group = {id: preset.key, label: preset.label, options: [preset]};
+          this.changeGroups.better.push(group);
+          this.changeGroups.all.push(group);
+        }
+      }
+      const labels = new Map([...context.derivedPresets, ...objectPresets, ...this.changeGroups.all.flatMap(group => group.options)].map(p => [p.key, p.label]));
       const changeLabel = row => {
         if (labels.has(row.key)) return labels.get(row.key);
         const attribute = row.key.match(/^system\.attributes\.([^.]+)\.(.+)$/);
@@ -236,7 +260,8 @@ export function initializeWizard() {
         const type = row.querySelector("select.type").value;
         draft.conditionsOpen = row.querySelector(".sbe-condition-details")?.open ?? false;
         const rawValue = row.querySelector('[data-field="value"]').value;
-        if ([APPLICATION_KEY, CHAT_MESSAGE_KEY, LIGHT_KEY, RESTRICT_KEY, SENSE_KEY].includes(draft.key)) return;
+        if (Object.hasOwn(DEFENSES, draft.key)) draft.defenseFlags = row.querySelector(".sbe-defense-flags").value;
+        if ([APPLICATION_KEY, CHAT_MESSAGE_KEY, LIGHT_KEY, REGENERATION_KEY, RESTRICT_KEY, SENSE_KEY].includes(draft.key)) return;
         if (draft.key === ADD_ITEM_KEY) {
           draft.grant.uuid = rawValue;
           const equip = row.querySelector(".sbe-grant-equip");
@@ -246,8 +271,8 @@ export function initializeWizard() {
           return;
         }
         if (type !== draft.type && (type === "note" || draft.type === "note")) {
-          draft[draft.type === "note" ? sbsI18n("swade-better-effects.UI.noteText_976c3dbadc") : sbsI18n("swade-better-effects.UI.numericValue_e1a962e212")] = rawValue;
-          draft.value = draft[type === "note" ? sbsI18n("swade-better-effects.UI.noteText_976c3dbadc") : sbsI18n("swade-better-effects.UI.numericValue_e1a962e212")] ?? "";
+          draft[draft.type === "note" ? "noteText" : "numericValue"] = rawValue;
+          draft.value = draft[type === "note" ? "noteText" : "numericValue"] ?? "";
         } else if (rawValue !== valueText(draft.value)) draft.value = draft.value !== null && typeof draft.value === "object" ? JSON.parse(rawValue) : rawValue;
         draft.type = type;
       });
@@ -389,12 +414,23 @@ export function initializeWizard() {
         nameInput.placeholder = this.draft.name;
         nameInput.setAttribute("aria-label", sbsI18n("swade-better-effects.UI.CustomBehaviourName"));
         nameField.append(nameInput); row.append(nameField);
+        if (draft.needsReview) {
+          const warning = document.createElement("p");
+          warning.className = "hint sbe-rule-warning";
+          warning.textContent = sbsI18n("SBE.RuleBindingNeedsReview");
+          nameField.append(warning);
+        }
         row.querySelector("select.type").dataset.field = "type";
         const value = row.querySelector("input.value");
         value.dataset.field = "value";
         value.setAttribute("aria-label", sbsI18n("swade-better-effects.UI.Changevalue_c34cd224d9"));
+        if (Object.hasOwn(OBJECT_STATS, draft.key)) {
+          const type = row.querySelector("select.type");
+          type.replaceChildren(...Object.entries(OPERATIONS).map(([key, label]) => new Option(label, key)));
+          type.value = draft.type;
+        }
         const defense = Object.hasOwn(DEFENSES, draft.key) ? DEFENSES[draft.key] : null;
-        if (defense || [ADD_ITEM_KEY, APPLICATION_KEY, CHAT_MESSAGE_KEY, LIGHT_KEY, RESTRICT_KEY, SENSE_KEY].includes(draft.key)) {
+        if (defense || [ADD_ITEM_KEY, APPLICATION_KEY, CHAT_MESSAGE_KEY, LIGHT_KEY, REGENERATION_KEY, RESTRICT_KEY, SENSE_KEY].includes(draft.key)) {
           const type = row.querySelector("select.type");
           if (![LIGHT_KEY, SENSE_KEY].includes(draft.key)) {
             type.replaceChildren(new Option(defense ? {add: "+ Damage", subtract: "− Damage", override: sbsI18n("swade-better-effects.UI.Nodamage_061999eff3")}[defense.type] : sbsI18n("swade-better-effects.UI.Grant_78b7d0379d"), defense?.type ?? "add"));
@@ -402,11 +438,12 @@ export function initializeWizard() {
           type.hidden = true;
           row.classList.add("sbe-special-change");
           if (draft.key === ADD_ITEM_KEY) this.mountItemReference(value, draft.grant);
-          else if (draft.key === CHAT_MESSAGE_KEY) {
+          else if ([CHAT_MESSAGE_KEY, REGENERATION_KEY].includes(draft.key)) {
             value.type = "hidden"; value.classList.remove("value");
             const edit = document.createElement("button");
-            edit.type = "button"; edit.className = "value"; edit.dataset.action = "editChat";
-            edit.textContent = game.i18n.localize("SBE.ChatBehaviour.Configure");
+            const regeneration = draft.key === REGENERATION_KEY;
+            edit.type = "button"; edit.className = "value"; edit.dataset.action = regeneration ? "editRegeneration" : "editChat";
+            edit.textContent = sbsI18n(regeneration ? "SBE.Regeneration.Configure" : "SBE.ChatBehaviour.Configure");
             value.after(edit);
           }
           else if ([LIGHT_KEY, SENSE_KEY].includes(draft.key)) {
@@ -439,10 +476,26 @@ export function initializeWizard() {
             value.type = "text"; value.placeholder = sbsI18n("swade-better-effects.UI.Damage_0c874f581a");
             value.setAttribute("aria-label", sbsI18n("swade-better-effects.UI.amount_fefff9d082", {p0: (defense.label)}));
           }
+          if (defense) {
+            const field = document.createElement("div");
+            field.className = "value sbe-damage-type-field";
+            const flags = document.createElement("input");
+            Object.assign(flags, {type: "text", className: "sbe-defense-flags", value: draft.defenseFlags ?? "",
+              placeholder: sbsI18n("swade-better-effects.UI.Flags_f38d9950af"), autocomplete: "off"});
+            flags.setAttribute("aria-label", sbsI18n("SBE.DefenseFlags.Label"));
+            const picker = document.createElement("button");
+            picker.type = "button";
+            picker.className = "icon fa-solid fa-droplet";
+            picker.title = picker.ariaLabel = sbsI18n("SBE.DamageTypes.Pick");
+            picker.addEventListener("click", () => pickDamageType(flags, {normalize: normalizePattern}).catch(error => ui.notifications.error(error.message)));
+            value.replaceWith(field);
+            value.classList.add("sbe-defense-amount");
+            field.append(value, flags, picker);
+          }
         }
         if (noteSelectorForKey(draft.key)) {
           const type = row.querySelector("select.type");
-          type.append(new Option(sbsI18n("swade-better-effects.UI.Note_d8da2c49df"), sbsI18n("swade-better-effects.UI.note_edb4656242"))); type.value = draft.type;
+          type.append(new Option(sbsI18n("swade-better-effects.UI.Note_d8da2c49df"), "note")); type.value = draft.type;
         }
         if (draft.type === "note") {
           row.classList.add("sbe-note-change");
@@ -456,18 +509,31 @@ export function initializeWizard() {
           if (!preview.textContent.trim() && !preview.querySelector("img")) preview.textContent = sbsI18n("swade-better-effects.UI.Clickthepentowritea_1d54227dfb");
           row.append(preview);
         }
-        if ([MODIFY_FLAG_KEY, SUPPRESS_KEY].includes(draft.key)) {
+        if ([MODIFY_FLAG_KEY, SUPPRESS_KEY, ROLL_FLAGS_KEY, DAMAGE_TYPE_KEY].includes(draft.key)) {
           row.classList.add("sbe-flag-change");
           const type = row.querySelector("select.type");
           const suppress = draft.key === SUPPRESS_KEY;
           type.replaceChildren(...(suppress ? [new Option(sbsI18n("swade-better-effects.UI.Suppress_60b199879b"), "add")]
             : [new Option(sbsI18n("swade-better-effects.UI.Add_9fd728c66c"), "add"), new Option(sbsI18n("swade-better-effects.UI.Suppress_60b199879b"), "subtract")]));
-          if (suppress) { draft.type = "add"; type.hidden = true; row.classList.add("sbe-special-change"); }
+          const damageType = draft.key === DAMAGE_TYPE_KEY;
+          if (suppress || draft.key === ROLL_FLAGS_KEY || damageType) { draft.type = "add"; type.hidden = true; row.classList.add("sbe-special-change"); }
           type.value = draft.type;
           value.setAttribute("aria-label", sbsI18n("swade-better-effects.UI.Flagnames_47e5a289dc"));
           value.placeholder = sbsI18n("swade-better-effects.UI.poisoncursed_62ec9482fc");
           value.autocomplete = "off";
           value.addEventListener("change", () => { draft.value = (suppress ? suppressionFlags : normalizeFlags)(value.value).join(", "); value.value = draft.value; });
+          if (damageType) {
+            const field = document.createElement("div");
+            field.className = "value sbe-damage-type-field";
+            const picker = document.createElement("button");
+            picker.type = "button";
+            picker.className = "icon fa-solid fa-droplet";
+            picker.title = picker.ariaLabel = game.i18n.localize("SBE.DamageTypes.Pick");
+            value.placeholder = "damage-fire";
+            picker.addEventListener("click", () => pickDamageType(value).catch(error => ui.notifications.error(error.message)));
+            value.replaceWith(field);
+            field.append(value, picker);
+          }
         }
         const group = this.changeGroups.all.find(group => group.options.some(p => p.key === draft.key));
         let choices = group?.options;
@@ -513,12 +579,13 @@ export function initializeWizard() {
           link.before(generate);
           return;
         }
-        if ([APPLICATION_KEY, LIGHT_KEY, SENSE_KEY, SUPPRESS_KEY].includes(draft.key)) return;
+        if ([APPLICATION_KEY, LIGHT_KEY, REGENERATION_KEY, SENSE_KEY, SUPPRESS_KEY].includes(draft.key) || (defense && !hasCondition(draft.predicate))) return;
         const details = document.createElement("details"); details.className = "sbe-condition-details"; details.open = draft.conditionsOpen ?? false;
         const summary = document.createElement("summary"); summary.textContent = sbsI18n("swade-better-effects.UI.Conditions_97d4be8960");
         const container = document.createElement("div"); container.className = "sbe-condition";
         details.append(summary, container); row.append(details);
-        mountPredicate(container, draft.predicate, undefined, {ownerOnly: [ADD_ITEM_KEY, CHAT_MESSAGE_KEY].includes(draft.key)});
+        mountPredicate(container, draft.predicate, undefined, {ownerOnly: [ADD_ITEM_KEY, CHAT_MESSAGE_KEY].includes(draft.key) || Object.hasOwn(OBJECT_STATS, draft.key),
+          excludeSources: [ROLL_FLAGS_KEY, DAMAGE_TYPE_KEY].includes(draft.key) ? ["target", "opposed"] : []});
       });
       preview.classList.toggle("sbe-attribute-notes-only", !!this.rows.length && this.rows.every(row => row.type === "note" && row.key.startsWith("system.attributes.")));
     }
@@ -645,11 +712,14 @@ export function initializeWizard() {
       const defense = Object.hasOwn(DEFENSES, key) ? DEFENSES[key] : null;
       const value = key === RESTRICT_KEY ? await configureRestriction() : key === APPLICATION_KEY ? await this.configureApplication()
         : key === CHAT_MESSAGE_KEY ? await configureEffectChat()
+        : key === REGENERATION_KEY ? await configureRegeneration()
         : key === LIGHT_KEY ? lightConfiguration() : key === SENSE_KEY ? await configureSense()
           : defense?.selector === "immunity" ? "0" : "";
       if (value == null) return;
-      if (key === SENSE_KEY && !this.rendered) return;
-      if (key === SENSE_KEY) this.capture();
+      if ([REGENERATION_KEY, SENSE_KEY].includes(key)) {
+        if (!this.rendered) return;
+        this.capture();
+      }
       this.rows.push({key, label, type: [LIGHT_KEY, SENSE_KEY].includes(key) ? "override" : defense?.type ?? "add", value, phase: "initial", priority: null,
         predicate: emptyPredicate(), ...(key === ADD_ITEM_KEY ? {grant: {uuid: ""}} : {})});
       this.render();
@@ -674,6 +744,13 @@ export function initializeWizard() {
       const levels = this.element?.querySelector('[name="sbe.maxLevel"]');
       if (levels && !levels.validity.valid) throw new Error(game.i18n.localize("SBE.InvalidLevels"));
       this.capture();
+      if (this.rows.some(row => row.needsReview)) {
+        const reviewed = await foundry.applications.api.DialogV2.confirm({
+          window: {title: sbsI18n("SBE.ReviewRules")},
+          content: `<p>${foundry.utils.escapeHTML(sbsI18n("SBE.ConfirmRuleReview"))}</p>`, rejectClose: false
+        });
+        if (!reviewed) return false;
+      }
       if (!this.draft.name.trim()) throw new Error(sbsI18n("swade-better-effects.UI.Enteraneffectname_646ca3ebc5"));
       if (this.draft.duration.value !== null && (!Number.isInteger(this.draft.duration.value) || this.draft.duration.value < 0)) throw new Error(sbsI18n("swade-better-effects.UI.Durationmustbeanonnegative_bb5bacdedc"));
       for (const row of this.rows) {
@@ -694,6 +771,18 @@ export function initializeWizard() {
           row.type = "add"; row.predicate = emptyPredicate();
           continue;
         }
+        if ([ROLL_FLAGS_KEY, DAMAGE_TYPE_KEY].includes(row.key)) {
+          const flags = normalizeFlags(row.value);
+          if (row.key === DAMAGE_TYPE_KEY && (!flags.length || !flags.every(damageTypeFlag))) {
+            throw new Error(game.i18n.localize("SBE.DamageTypes.InvalidRule"));
+          }
+          if (!flags.length || !validatePredicate(row.predicate) || usesFlagSource(row.predicate, ["target", "opposed"])) {
+            throw new Error(sbsI18n("SBE.InvalidRollFlagsRule"));
+          }
+          row.value = flags.join(", ");
+          row.type = "add";
+          continue;
+        }
         if (row.key === APPLICATION_KEY) {
           await validateApplication(row.value);
           row.type = "add"; row.predicate = emptyPredicate();
@@ -703,6 +792,11 @@ export function initializeWizard() {
           row.value = validateEffectChat(row.value);
           if (!validatePredicate(row.predicate) || needsContext(row.predicate)) throw new Error(game.i18n.localize("SBE.ChatBehaviour.OwnerFlagsOnly"));
           row.type = "add";
+          continue;
+        }
+        if (row.key === REGENERATION_KEY) {
+          row.value = regenerationConfig(row.value);
+          row.type = "add"; row.predicate = emptyPredicate();
           continue;
         }
         if (row.key === ADD_ITEM_KEY) {
@@ -723,12 +817,23 @@ export function initializeWizard() {
         }
         if (!validatePredicate(row.predicate)) throw new Error(sbsI18n("swade-better-effects.UI.Completeeveryconditionchooseaflag_fe613f0ed1"));
         const resolved = hasLevelReference(row.value) ? levelValue(row.value, this.draft) : row.value;
+        if (Object.hasOwn(OBJECT_STATS, row.key)) {
+          if (needsContext(row.predicate)) throw new Error(sbsI18n("SBE.ObjectStats.OwnerFlagsOnly"));
+          if (!Object.hasOwn(OPERATIONS, row.type) || !String(resolved ?? "").trim() || !Number.isFinite(Number(resolved))) {
+            throw new Error(sbsI18n("swade-better-effects.UI.Enterafinitenumberforthis_b13d8a35a2"));
+          }
+          continue;
+        }
         if (hasLevelReference(row.value) && row.type !== "note" && (!String(resolved ?? "").trim()
           || !(Number.isFinite(Number(resolved)) || selectorForKey(row.key) === "outgoing-damage" && isDamageFormula(resolved)))) {
           throw new Error(game.i18n.localize("SBE.InvalidLevelFormula"));
         }
         if (Object.hasOwn(DEFENSES, row.key)) {
           const defense = DEFENSES[row.key];
+          const predicate = defensePredicate(row.defenseFlags, row.predicate);
+          if (!validatePredicate(predicate) || (!row.unfilteredDefense && !hasCondition(predicate))) {
+            throw new Error(sbsI18n("SBE.DefenseFlags.Required"));
+          }
           if (defense.selector === "immunity") row.value = "0";
           else if (!String(resolved ?? "").trim() || !Number.isFinite(Number(resolved)) || Number(resolved) < 0) {
             throw new Error(sbsI18n("swade-better-effects.UI.Enteranonnegativedamageamount_b28a88033b", {p0: (defense.label)}));
@@ -751,10 +856,12 @@ export function initializeWizard() {
           }
         }
       }
-      const changes = this.rows.map(({label, customName, predicate, conditionsOpen, numericValue, noteText, grant, ...change}) => ({...change,
+      const changes = this.rows.map(({label, customName, predicate, conditionsOpen, numericValue, noteText, grant, ruleId, needsReview, defenseFlags, unfilteredDefense, ...change}) => ({...change,
         ...(change.type === "note" ? {key: noteChangeKey(change.key), type: "add"} : {}),
         phase: change.phase ?? "initial", priority: change.priority ?? null}));
-      const conditions = changes.map((change, index) => ({signature: changeSignature(change), predicate: this.rows[index].predicate,
+      const conditions = changes.map((change, index) => ({id: this.rows[index].ruleId ??= foundry.utils.randomID(),
+        signature: changeSignature(change), predicate: Object.hasOwn(DEFENSES, change.key)
+          ? defensePredicate(this.rows[index].defenseFlags, this.rows[index].predicate) : this.rows[index].predicate,
         ...(this.rows[index].customName?.trim() ? {customName: this.rows[index].customName.trim()} : {})}));
       const flags = {...this.draft.flags, [MODULE_ID]: {...this.draft.flags?.[MODULE_ID], nameFlag: normalizeFlag(this.draft.name), conditions}};
       if (this.effect?.flags[MODULE_ID]?.level !== undefined) {

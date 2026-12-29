@@ -9,7 +9,7 @@ const element = (tag, text, className) => {
   return el;
 };
 
-export function mountPredicate(container, predicate, onChange = () => {}, {ownerOnly = false} = {}) {
+export function mountPredicate(container, predicate, onChange = () => {}, {ownerOnly = false, excludeSources = []} = {}) {
   const replace = (node, data) => { for (const key of Object.keys(node)) delete node[key]; Object.assign(node, data); };
   // Keep a group at the root, including when editing an older single-condition effect.
   // The Add condition control must remain available after selecting IF or IF NOT.
@@ -40,6 +40,7 @@ export function mountPredicate(container, predicate, onChange = () => {}, {owner
       const source = element("select"); source.setAttribute("aria-label", sbsI18n("swade-better-effects.UI.Flagsource_32c42ff534"));
       for (const [value, label] of Object.entries(SOURCES)) {
         if (ownerOnly && value !== "actor" && flagNode.source !== value) continue;
+        if (excludeSources.includes(value) && flagNode.source !== value) continue;
         const option = element("option", label); option.value = value; option.selected = flagNode.source === value; source.append(option);
       }
       source.addEventListener("change", event => { event.stopPropagation(); flagNode.source = source.value; onChange(); });

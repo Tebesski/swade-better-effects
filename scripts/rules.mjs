@@ -1,19 +1,33 @@
 import {t as sbsI18n} from "./i18n.mjs";
 // No Foundry globals: this is also the executable rules specification used by tests.
-import {DEFENSES, MAP_KEY} from "./constants.mjs";
+import {DAMAGE_TYPE_KEY, DEFENSES, MAP_KEY, ROLL_FLAGS_KEY} from "./constants.mjs";
+const slug = /^[a-z0-9]+(?:-[a-z0-9]+)*(?![\s\S])/;
 export function normalizeFlag(value) {
+  if (typeof value === "string" && value.length <= 80 && slug.test(value)) return value;
   return String(value ?? "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80).replace(/-+$/g, "");
+    .toLowerCase().trim().replace(/[^\p{L}\p{N}\p{M}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 80).replace(/-+$/g, "");
 }
 
 export function normalizeFlags(values) {
-  const entries = Array.isArray(values) ? values : String(values ?? "").split(",");
-  return [...new Set(entries.flatMap(v => String(v ?? "").split(",")).map(normalizeFlag).filter(Boolean))].sort();
+  return [...flagSet(values)].sort();
+}
+
+function flagSet(values) {
+  const flags = new Set();
+  for (const value of Array.isArray(values) ? values : [values]) {
+    const text = String(value ?? "");
+    for (const entry of text.includes(",") ? text.split(",") : [text]) {
+      const flag = normalizeFlag(entry);
+      if (flag) flags.add(flag);
+    }
+  }
+  return flags;
 }
 
 export function normalizePattern(value) {
+  if (typeof value === "string" && value.length <= 80 && slug.test(value)) return value;
   return String(value ?? "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim()
-    .replace(/[^a-z0-9*]+/g, "-").replace(/^-+|-+$/g, "").replace(/\*+/g, "*").slice(0, 80).replace(/-+$/g, "");
+    .replace(/[^\p{L}\p{N}\p{M}*]+/gu, "-").replace(/^-+|-+$/g, "").replace(/\*+/g, "*").slice(0, 80).replace(/-+$/g, "");
 }
 
 export function flagMatcher(pattern) {
@@ -49,23 +63,38 @@ export function validatePredicate(node, depth = 0) {
 }
 
 export function testPredicate(node, context = {}, depth = 0) {
-  if (!validatePredicate(node, depth)) return false;
+  return predicateTester(context)(node, context.actor, depth);
+}
+
+// Share normalized flag sets across the rules evaluated for one roll and target.
+// A later resolution reads fresh flags, including any changes to the same array.
+export function predicateTester(context) {
   const normalized = new Map();
+  const matchers = new Map();
   const hasOpposed = Array.isArray(context.opposed);
-  function evaluate(entry) {
+  function evaluate(entry, actor) {
     // A missing roll must never make IF NOT silver an unconditional resistance.
     if (entry.op === "flag" || entry.op === "not") {
       if (!context.hasRoll && needsContext(entry)) return false;
       if (!hasOpposed && needsOpposedContext(entry)) return false;
     }
     if (entry.op === "flag") {
-      if (!normalized.has(entry.source)) normalized.set(entry.source, normalizeFlags(context[entry.source]));
-      return normalized.get(entry.source).some(flagMatcher(entry.flag));
+      const values = entry.source === "actor" ? actor : context[entry.source];
+      if (!normalized.has(values)) normalized.set(values, flagSet(values));
+      const flags = normalized.get(values);
+      if (!matchers.has(entry.flag)) {
+        const pattern = normalizePattern(entry.flag);
+        matchers.set(entry.flag, pattern.includes("*") ? flagMatcher(pattern) : pattern);
+      }
+      const match = matchers.get(entry.flag);
+      if (typeof match === "string") return flags.has(match);
+      for (const flag of flags) if (match(flag)) return true;
+      return false;
     }
-    if (entry.op === "not") return !evaluate(entry.child);
-    return entry.op === "all" ? entry.children.every(evaluate) : entry.children.some(evaluate);
+    if (entry.op === "not") return !evaluate(entry.child, actor);
+    return entry.op === "all" ? entry.children.every(child => evaluate(child, actor)) : entry.children.some(child => evaluate(child, actor));
   }
-  return evaluate(node);
+  return (node, actor, depth = 0) => validatePredicate(node, depth) && evaluate(node, actor);
 }
 
 function needsOpposedContext(node) {
@@ -78,6 +107,12 @@ export function needsContext(node) {
   if (node?.op === "flag") return node.source !== "actor";
   if (node?.op === "not") return needsContext(node.child);
   return (node?.children ?? []).some(needsContext);
+}
+
+export function usesFlagSource(node, sources) {
+  if (node?.op === "flag") return sources.includes(node.source);
+  if (node?.op === "not") return usesFlagSource(node.child, sources);
+  return (node?.children ?? []).some(child => usesFlagSource(child, sources));
 }
 
 export function predicateFlags(node) {
@@ -94,8 +129,46 @@ export const hasCondition = p => p != null && !(p.op === "all" && Array.isArray(
 export const isOwnerCondition = (change, predicate) => hasCondition(predicate) && !needsContext(predicate)
   && (change.key.startsWith("system.") || change.key.startsWith("@Skill{"));
 
-export function changeSignature(change) {
-  return JSON.stringify([change.key, change.type ?? "add", String(change.value ?? ""), change.phase ?? "initial", change.priority ?? null]);
+function stableValue(value) {
+  if (Array.isArray(value)) return value.map(stableValue);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, stableValue(value[key])]));
+  }
+  return value;
+}
+
+export function changeSignature(change, legacy = false) {
+  const value = change.value;
+  return JSON.stringify([change.key, change.type ?? "add", !legacy && value && typeof value === "object"
+    ? stableValue(value) : String(value ?? ""), change.phase ?? "initial", change.priority ?? null]);
+}
+
+// Null marks a row that needs review. Undefined means the row has no metadata.
+export function bindConditions(changes, conditions = []) {
+  if (!Array.isArray(conditions)) return changes.map(() => null);
+  if (!conditions.length) return changes.map(() => undefined);
+  const signatures = changes.map(change => changeSignature(change));
+  const valid = entry => !entry?.predicate || validatePredicate(entry.predicate);
+  if (conditions.length === changes.length && conditions.every((entry, index) =>
+    !entry || entry.signature === signatures[index] || entry.signature === changeSignature(changes[index], true))) {
+    return changes.map((_, index) => valid(conditions[index]) ? conditions[index] ?? undefined : null);
+  }
+  const used = new Set();
+  const bySignature = new Map();
+  for (let index = conditions.length - 1; index >= 0; index--) {
+    const signature = conditions[index]?.signature;
+    if (!signature) continue;
+    if (!bySignature.has(signature)) bySignature.set(signature, []);
+    bySignature.get(signature).push(index);
+  }
+  const result = signatures.map(signature => {
+    const index = bySignature.get(signature)?.pop();
+    if (index === undefined) return undefined;
+    used.add(index);
+    return valid(conditions[index]) ? conditions[index] : null;
+  });
+  const pending = conditions.some((entry, index) => !used.has(index) && hasCondition(entry?.predicate));
+  return pending ? result.map(entry => entry ?? null) : result;
 }
 
 export function conditionFor(change, index, conditions = []) {
@@ -110,6 +183,8 @@ export function customChangeName(change, index, conditions = []) {
 
 export function selectorForKey(key) {
   if (key === MAP_KEY) return "map";
+  if (key === ROLL_FLAGS_KEY) return "roll-flags";
+  if (key === DAMAGE_TYPE_KEY) return "damage-type";
   if (Object.hasOwn(DEFENSES, key)) return DEFENSES[key].selector;
   if (/^sbe\.powerRoll\.(power-preparation|power-maintain)$/.test(key)) return `power-roll:${key.split(".").at(-1)}`;
   if (key.startsWith("sbe.targetRoll.")) return `target-roll:${key.slice("sbe.targetRoll.".length)}`;
@@ -145,9 +220,10 @@ export function resolveMapPenalty({penalty, context = {}, rules = []}) {
   const applied = [];
   // Choosing no multi-action penalty must never become a bonus or a penalty.
   if (!value) return {penalty: 0, applied};
+  const matches = predicateTester(context);
   const priority = {multiply: 10, add: 20, subtract: 20, downgrade: 30, upgrade: 40, override: 50};
   for (const rule of [...rules].sort((a,b) => (a.priority ?? priority[a.type] ?? 20) - (b.priority ?? priority[b.type] ?? 20))) {
-    if (rule.selector !== "map" || !testPredicate(rule.predicate ?? emptyPredicate(), {...context, actor: rule.ownerFlags ?? []})) continue;
+    if (rule.selector !== "map" || rule.predicate != null && !matches(rule.predicate, rule.ownerFlags)) continue;
     const before = value;
     value = numericChange(value, rule.type ?? "add", rule.value);
     if (!Number.isFinite(value)) throw new Error(sbsI18n("swade-better-effects.UI.AMAPchangeproducedanon_13f766e13c"));
@@ -163,7 +239,10 @@ const damageDefenses = Object.values(DEFENSES);
 const damageDefenseOrder = {weakness: 1, resistance: 2, immunity: 3};
 
 export function* matchingDamageRules({context = {}, attackerRules = [], defenderRules = [], skipRolled = true}) {
-  const rolled = [...(skipRolled ? context.damageRulesInRoll ?? [] : [])];
+  if (!attackerRules.length && !defenderRules.length) return;
+  const rolled = new Map();
+  if (skipRolled) for (const key of context.damageRulesInRoll ?? []) rolled.set(key, (rolled.get(key) ?? 0) + 1);
+  const matches = predicateTester(context);
   const defaults = {multiply: 10, add: 20, subtract: 20, downgrade: 30, upgrade: 40, override: 50};
   const rules = [...attackerRules.map(r => ({...r, side: "attacker"})), ...defenderRules.map(r => ({...r, side: "defender"}))]
     .sort((a, b) => (a.side === b.side ? 0 : a.side === "attacker" ? -1 : 1)
@@ -178,10 +257,12 @@ export function* matchingDamageRules({context = {}, attackerRules = [], defender
     const defense = damageDefenses.find(defense => defense.selector === rule.selector);
     if (rule.side === "defender" && !defense && !["incoming-damage", "toughness", "armor", "ap"].includes(rule.selector)) continue;
     if (defense && (rule.type !== defense.type || !Number.isFinite(Number(rule.value)) || Number(rule.value) < 0)) continue;
-    if (!testPredicate(rule.predicate ?? emptyPredicate(), {...context, actor: rule.ownerFlags ?? []})) continue;
-    const applied = rolled.indexOf(damageRuleKey(rule));
-    if (applied < 0) yield rule;
-    else rolled.splice(applied, 1);
+    if (rule.predicate != null && !matches(rule.predicate, rule.ownerFlags)) continue;
+    const key = rolled.size ? damageRuleKey(rule) : undefined;
+    const count = rolled.get(key);
+    if (!count) yield rule;
+    else if (count === 1) rolled.delete(key);
+    else rolled.set(key, count - 1);
   }
 }
 
@@ -215,10 +296,12 @@ export function resolveDamage({damage, ap = 0, toughness, armor = 0, skipUnrolle
 }
 
 export function resolveTrait({context, attackerRules = [], defenderRules = []}) {
+  if (!attackerRules.length && !defenderRules.length) return {value: 0, applied: []};
   let value = 0;
   const applied = [];
   const traitFields = {skill: Number(context.skill?.modifier ?? 0), attribute: Number(context.attributeModifier ?? 0)};
   const rollFlags = normalizeFlags(context.rollKinds ?? context.roll);
+  const matches = predicateTester(context);
   const matchesKind = kind => kind === "trait" || kind === context.attribute
     || kind === "attack" && rollFlags.includes("attack")
     || kind === "targetAttack" && rollFlags.includes("attack")
@@ -237,7 +320,7 @@ export function resolveTrait({context, attackerRules = [], defenderRules = []}) 
       } else if (category !== "global" && category !== "target-roll") continue;
       const incoming = category === "target-roll" || kind.startsWith("target") || kind === "gangUpDefend";
       if (["global", "target-roll"].includes(category) && ((side === "defender") !== incoming || !matchesKind(kind))) continue;
-      if (!testPredicate(rule.predicate ?? emptyPredicate(), {...context, actor: rule.ownerFlags ?? []})) continue;
+      if (rule.predicate != null && !matches(rule.predicate, rule.ownerFlags)) continue;
       const before = value;
       if (["skill", "attribute"].includes(category) && rule.type && rule.type !== "add") {
         const fieldBefore = traitFields[category];

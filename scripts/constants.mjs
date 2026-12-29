@@ -4,10 +4,18 @@ export const MAP_KEY = "sbe.map";
 export const ADD_ITEM_KEY = "sbe.addItem";
 export const APPLICATION_KEY = "sbe.application";
 export const CHAT_MESSAGE_KEY = "sbe.chatMessage";
+export const REGENERATION_KEY = "sbe.regeneration";
+export const REGENERATION_SUPPRESSED = "regenerationSuppressed";
 export const SUPPRESS_KEY = "sbe.suppress";
+export const ROLL_FLAGS_KEY = "sbe.rollFlags";
+export const DAMAGE_TYPE_KEY = "sbe.damageType";
 export const RESTRICT_KEY = "sbe.restrict";
 export const LIGHT_KEY = "token.light";
 export const SENSE_KEY = `token.flags.${MODULE_ID}.senseRule`;
+export const OBJECT_STATS = {
+  "sbe.integrity": {field: "max", label: "SBE.ObjectStats.Integrity"},
+  "sbe.hardness": {field: "hardness", label: "SBE.ObjectStats.Hardness"}
+};
 export const DEFENSES = {
   "sbe.weakness": {selector: "weakness", get label() { return sbsI18n("swade-better-effects.UI.Weakness_f3e0689e79"); }, type: "add"},
   "sbe.resistance": {selector: "resistance", get label() { return sbsI18n("swade-better-effects.UI.Resistance_c35070bce1"); }, type: "subtract"},

@@ -1,6 +1,6 @@
 import {rollFlagsAtTarget} from "./attack-range.mjs";
-import {t as sbsI18n} from "./i18n.mjs";
-import {normalizeFlags, selectorForKey, testPredicate} from "./rules.mjs";
+import {normalizeFlags, predicateTester, selectorForKey} from "./rules.mjs";
+import {withGrantedRollFlags} from "./roll-flags.mjs";
 
 export const NOTE_PREFIX = "sbe.rollNote.";
 // SWADE's legacy skill-path migration strips prefixes before any literal @Skill.
@@ -19,8 +19,7 @@ export function noteSelectorForKey(key) {
   return selector && /^(?:global:|target-roll:|outgoing-damage$|incoming-damage$|ap$)/.test(selector) ? selector : null;
 }
 
-function matchesRoll(selector, context, incoming) {
-  const flags = normalizeFlags(context.rollKinds ?? context.roll);
+function matchesRoll(selector, context, incoming, flags) {
   const damage = context.rollType === "damage";
   if (["outgoing-damage", "incoming-damage", "ap"].includes(selector)) return damage && incoming === (selector === "incoming-damage");
   const [category, ...parts] = selector.split(":"), kind = parts.join(":");
@@ -32,25 +31,33 @@ function matchesRoll(selector, context, incoming) {
   if (kind === "damage" || kind === "targetDamage" || kind === "ap") return damage;
   if (damage) return false;
   return kind === "trait" || kind === context.attribute
-    || ["attack", sbsI18n("swade-better-effects.UI.targetAttack_c5d6dea11e")].includes(kind) && flags.includes("attack")
+    || ["attack", "targetAttack"].includes(kind) && flags.includes("attack")
     || kind === "targetAttackRanged" && flags.includes("attack") && flags.includes("ranged")
     || kind === "targetAttackMelee" && flags.includes("attack") && flags.includes("melee")
-    || [sbsI18n("swade-better-effects.UI.gangUpAttack_9d89bd6160"), sbsI18n("swade-better-effects.UI.gangUpDefend_d7d7ef8376")].includes(kind) && flags.includes("gang-up");
+    || ["gangUpAttack", "gangUpDefend"].includes(kind) && flags.includes("gang-up");
 }
 
 // Notes are resolved once for a posted roll. Rerolls retain this snapshot.
 export function resolveRollNotes({context, attackerNotes = [], targets = []}) {
   const result = [], seen = new Set();
-  const append = (note, incoming, target = {}) => {
-    if (!note.html?.trim() || !matchesRoll(note.selector, context, incoming)) return;
-    if (!testPredicate(note.predicate, {...context, roll: rollFlagsAtTarget(context, target.uuid),
-      target: target.flags ?? [], actor: note.ownerFlags ?? []})) return;
+  const scopes = new Map();
+  const append = (note, incoming, target) => {
+    if (!note.html?.trim()) return;
+    let scope = scopes.get(target);
+    if (!scope) {
+      const scoped = withGrantedRollFlags({...context, roll: rollFlagsAtTarget(context, target.uuid)});
+      scope = {scoped, flags: normalizeFlags(scoped.rollKinds ?? scoped.roll),
+        matches: predicateTester({...scoped, target: target.flags ?? []})};
+      scopes.set(target, scope);
+    }
+    if (!matchesRoll(note.selector, scope.scoped, incoming, scope.flags) || !scope.matches(note.predicate, note.ownerFlags)) return;
     const id = `${incoming ? target.uuid : "source"}:${note.id}`;
     if (seen.has(id)) return;
     seen.add(id);
     result.push({label: note.label, html: note.html, ...(incoming ? {target: target.name} : {})});
   };
-  for (const note of attackerNotes) for (const target of targets.length ? targets : [{}]) append(note, false, target);
+  const recipients = targets.length ? targets : [{}];
+  for (const note of attackerNotes) for (const target of recipients) append(note, false, target);
   for (const target of targets) for (const note of target.notes ?? []) append(note, true, target);
   return result;
 }

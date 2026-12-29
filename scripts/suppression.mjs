@@ -42,14 +42,16 @@ export function installEffectSuppression() {
     return isFlagSuppressed(this, "distracted") ? 0 : original(...args);
   });
   wrapMethod(CONFIG.Actor.documentClass.prototype, "getTraitRollModifiers", function (original, die, options, ...args) {
-    const modifiers = original(die, options, ...args);
-    const action = firingAction(options?.item, options);
-    if (action) {
-      const actionMod = options.additionalMods?.find(mod => isActionRecoil(action, mod));
-      const index = modifiers.indexOf(actionMod);
-      if (index >= 0) modifiers[index] = {...actionMod, tags: normalizeFlags([...normalizeFlags(actionMod.tags), "recoil"])};
-    }
-    return filterSuppressedModifiers(this, modifiers);
+    return withSuppressionScope(this, () => {
+      const modifiers = original(die, options, ...args);
+      const action = firingAction(options?.item, options);
+      if (action) {
+        const actionMod = options.additionalMods?.find(mod => isActionRecoil(action, mod));
+        const index = modifiers.indexOf(actionMod);
+        if (index >= 0) modifiers[index] = {...actionMod, tags: normalizeFlags([...normalizeFlags(actionMod.tags), "recoil"])};
+      }
+      return filterSuppressedModifiers(this, modifiers);
+    });
   });
   // Work on the prepared modifier lists, preserving counters and stored data.
   // This also covers modifiers supplied directly by other modules.

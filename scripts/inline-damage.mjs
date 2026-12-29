@@ -1,4 +1,4 @@
-import {rollFlagsAtTarget} from "./attack-range.mjs";
+import {damageFlagsFromAttack} from "./roll-flags.mjs";
 import {t} from "./i18n.mjs";
 import {MODULE_ID} from "./constants.mjs";
 import {messageCalledShot, messageTargets} from "./chat-flags.mjs";
@@ -6,6 +6,7 @@ import {damageRoll, isDamageMessage, messageContext, messageSources, setRollCont
 import {snapshotDamageFormulas} from "./damage-formulas.mjs";
 import {sharedDamageResult} from "./inline-damage-data.mjs";
 import {restoreDamageState} from "./damage-state.mjs";
+import {loadDamageHistory, readDamageHistory} from "./damage-history.mjs";
 
 const combat = () => game.modules.get("swade-better-combat")?.api;
 const adjustmentFor = message => combat()?.rollAdjustment?.(message) ?? (Number(message.flags?.["swade-tools"]?.gmmod) || 0);
@@ -33,7 +34,7 @@ export function resolutionKey(message, token) {
 
 export function damageResolution(message, token) {
   const saved = message.getFlag(MODULE_ID, resolutionPath(message, token));
-  return saved?.resultKey === resolutionKey(message, token) ? saved : null;
+  return saved && saved.resultKey === resolutionKey(message, token) ? saved : null;
 }
 
 const resolutionPath = (message, token) => message.templateDamageId
@@ -91,7 +92,8 @@ export async function revertDamageResolution(message, token, resultKey) {
   if (!game.user.isGM || !token?.actor?.isOwner || !original?.visible || original.isContentVisible === false) {
     throw new Error(text("Unavailable"));
   }
-  const current = message.inlineDamageTargetUuid ? inlineDamageMessage(original, token.uuid, message.templateDamageId) : original;
+  const current = message.lingeringDamage ? lingeringDamageMessage(original, token)
+    : message.inlineDamageTargetUuid ? inlineDamageMessage(original, token.uuid, message.templateDamageId) : original;
   const resolution = current && damageResolution(current, token);
   if (!resolution?.final || !resolution.undo || resolution.resultKey !== resultKey
     || !messageTargets(current, messageContext(current)).some(target => target.uuid === token.uuid)) throw new Error(text("Unavailable"));
@@ -99,7 +101,11 @@ export async function revertDamageResolution(message, token, resultKey) {
   if (reverting.has(actor.uuid)) return;
   reverting.add(actor.uuid);
   try {
-    await restoreDamageState(actor, resolution.undo);
+    await loadDamageHistory(original);
+    const sources = readDamageHistory(original, token, resultKey)?.sources;
+    const undo = {...resolution.undo, effects: resolution.undo.effects.map(change => ({...change,
+      removedSource: sources?.[change.id] ?? change.removedSource}))};
+    await restoreDamageState(actor, undo);
     await original.unsetFlag(MODULE_ID, resolutionPath(current, token));
   } finally { reverting.delete(actor.uuid); }
 }
@@ -147,7 +153,8 @@ export function inlineAttackOutcome(message, token, context = messageContext(mes
   const tools = !called && toolsOutcome?.(message, token);
   if (tools) return tools;
   const roll = damageRoll(message), total = roll?.total + adjustmentFor(message);
-  const melee = item?.type === "weapon" && (context.roll ?? []).includes("melee");
+  const weapon = item?.type === "weapon" || item?.type === "shield" && item.system?.isMelee;
+  const melee = weapon && (context.roll ?? []).includes("melee");
   const tn = called?.targetNumber ?? message.flags?.["swade-hud"]?.nativeAttack?.targets?.[token.id]?.targetNumber
     ?? (melee ? token.actor?.system.stats?.parry?.value ?? 4 : 4);
   const adjusted = total + conditional;
@@ -210,7 +217,9 @@ export function inlineDamageMessage(message, targetUuid, templateDamageId) {
 }
 
 export function lingeringDamageMessage(message, token, roll) {
-  const saved = message.getFlag(MODULE_ID, "lingeringResult")?.damage;
+  const result = message.getFlag(MODULE_ID, "lingeringResult");
+  if (result?.replaced) return null;
+  const saved = result?.damage;
   if (!token || !saved?.context.targetUuids.includes(token.uuid)) return null;
   roll ??= Roll.fromData(saved.roll);
   return {id: message.id, uuid: message.uuid, author: message.author, speaker: message.speaker,
@@ -302,8 +311,7 @@ async function performRoll(message, targetUuid, allTargets, damageAction, recipi
     betterCombatRaise: raise && !called, betterCombatAttackId: attack?.id ?? message.id,
     ...(called && {"swade-better-called-shots": {...called, raisedAttack: raise}}),
     ap: options.ap ?? variant?.ap, isHeavyWeapon: options.isHeavyWeapon ?? variant?.isHeavyWeapon, sbsTargetingAction: action,
-    effectFlags: [...(options.effectFlags ?? []), ...(rollFlagsAtTarget(messageContext(message), targetUuid) ?? [])
-      .filter(flag => !/^(?:trait|skill|attribute|success|fail|critical-failure|raise-\d+)$/.test(flag))]});
+    effectFlags: [...(options.effectFlags ?? []), ...damageFlagsFromAttack(messageContext(message), targetUuid)]});
   if (!roll) return;
   if (!combat()) {
     roll.ap = Number(options.ap ?? variant?.ap ?? item.system.ap ?? 0) + (item.actor.system.stats?.globalMods?.ap ?? []).reduce((sum, mod) => sum + Number(mod.value), 0);

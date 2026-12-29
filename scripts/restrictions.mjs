@@ -1,8 +1,8 @@
 import {MODULE_ID, RESTRICT_KEY} from "./constants.mjs";
-import {conditionsValid, wrapMethod} from "./effects.mjs";
+import {effectConditions, wrapMethod} from "./effects.mjs";
 import {makeContext} from "./roll-context.mjs";
 import {rollTarget} from "./flags.mjs";
-import {conditionFor, customChangeName, testPredicate} from "./rules.mjs";
+import {testPredicate} from "./rules.mjs";
 import {restrictionMatches} from "./restriction-data.mjs";
 import {withSuppressionScope} from "./flag-changes.mjs";
 
@@ -18,13 +18,14 @@ function checkRestrictions(actor, contextOrFactory, item) {
   for (const effect of effects) {
     const changes = effect._source.system.changes;
     if (!changes.some(change => change.key === RESTRICT_KEY)) continue;
-    if (!effect.active || !conditionsValid(effect)) continue;
+    if (!effect.active) continue;
     context ??= typeof contextOrFactory === "function" ? contextOrFactory() : contextOrFactory;
     names ??= Object.fromEntries(Object.entries(CONFIG.SWADE.attributes).map(([key, data]) => [key, game.i18n.localize(data.long)]));
-    const conditions = effect.getFlag(MODULE_ID, "conditions") ?? [];
+    const conditions = effectConditions(effect);
     for (const [index, change] of changes.entries()) {
-      if (change.key !== RESTRICT_KEY || !restrictionMatches(change.value, context, names)) continue;
-      const predicate = conditionFor(change, index, conditions);
+      const entry = conditions[index];
+      if (change.key !== RESTRICT_KEY || entry === null || !restrictionMatches(change.value, context, names)) continue;
+      const predicate = entry?.predicate;
       if (predicate) {
         if (!flags) {
           let target;
@@ -36,7 +37,7 @@ function checkRestrictions(actor, contextOrFactory, item) {
         }
         if (!testPredicate(predicate, flags)) continue;
       }
-      ui.notifications.warn(game.i18n.format("swade-better-effects.UI.RollRestricted", {name: customChangeName(change, index, conditions) || effect.name}));
+      ui.notifications.warn(game.i18n.format("swade-better-effects.UI.RollRestricted", {name: entry?.customName || effect.name}));
       return true;
     }
   }

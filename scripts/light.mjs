@@ -1,5 +1,5 @@
 import {LIGHT_KEY, MODULE_ID} from "./constants.mjs";
-import {conditionsValid} from "./effects.mjs";
+import {effectConditions} from "./effects.mjs";
 import {t} from "./i18n.mjs";
 import {hasCondition} from "./rules.mjs";
 
@@ -62,10 +62,10 @@ export function itemLight(item) {
   let selected;
   for (const effect of item.effects) {
     const changes = effect._source.system?.changes ?? [];
-    if (!changes.some(change => change.key === LIGHT_KEY) || !effect.active || !conditionsValid(effect)) continue;
-    const conditions = effect.getFlag(MODULE_ID, "conditions");
+    if (!changes.some(change => change.key === LIGHT_KEY) || !effect.active) continue;
+    const conditions = effectConditions(effect);
     for (const [index, change] of changes.entries()) {
-      if (change.key !== LIGHT_KEY || change.type !== "override" || hasCondition(conditions?.[index]?.predicate)
+      if (change.key !== LIGHT_KEY || change.type !== "override" || conditions[index] === null || hasCondition(conditions[index]?.predicate)
         || !foundry.utils.isPlainObject(change.value)) continue;
       const phase = change.phase === "final" ? 1 : 0;
       const priority = change.priority ?? 0;

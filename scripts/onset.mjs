@@ -4,6 +4,7 @@ import {onsetUnits, onsetValue, pendingOnset} from "./onset-data.mjs";
 import {canSeeEffect, effectDisplayMode, hiddenFromPlayers, setEffectVisibility, sheetEffect} from "./visibility.mjs";
 import {effectCounter} from "./counter-data.mjs";
 import {applyCounterSources} from "./counter-effects.mjs";
+import {blockImmuneEffect} from "./immunity-notices.mjs";
 
 const worldOnsets = new Set();
 const worldItem = item => item?.documentName === "Item" && !item.actor && !item.pack;
@@ -34,7 +35,7 @@ function installOnsetCreation() {
   wrapMethod(effectClass, "createDocuments", function (original, data = [], options = {}) {
     const {parent, sbeApplyOnset, sbeReleaseOnset} = options;
     const applies = parent?.documentName === "Actor" || parent?.documentName === "Item" && sbeApplyOnset;
-    if (!applies || parent.pack || options.sbeCounterSync) return original(data, options);
+    if (!applies || parent.pack || options.sbeCounterSync || options.revertingDamage) return original(data, options);
     const create = sources => original(sbeReleaseOnset ? sources : sources.map(effect => {
       const config = effect.flags?.[MODULE_ID]?.onset;
       const value = onsetValue(config?.value);
@@ -42,7 +43,7 @@ function installOnsetCreation() {
     }), options);
     const counters = parent.documentName === "Actor" && data.filter(effectCounter);
     if (!counters?.length) return create(data);
-    return applyCounterSources(parent, counters).then(async effects => {
+    return applyCounterSources(parent, counters.filter(source => !blockImmuneEffect(parent, source))).then(async effects => {
       const others = data.filter(effect => !effectCounter(effect));
       return others.length ? [...effects, ...await create(others)] : effects;
     });

@@ -3,6 +3,7 @@ import {EFFECT_TYPE, MODULE_ID} from "./constants.mjs";
 import {canSeeEffect} from "./visibility.mjs";
 
 const FILTER = "effectPickerSources";
+const RESULT_PAGE_SIZE = 75;
 const esc = value => foundry.utils.escapeHTML(String(value ?? ""));
 const setting = () => game.modules.get("swade-better-setting")?.api;
 const packs = () => game.packs.filter(pack => pack.visible && pack.documentName === "Item" && !setting()?.isBasicSwadePack?.(pack));
@@ -53,6 +54,7 @@ export async function pickEffect() {
   await pending.catch(() => {});
   const saved = game.settings.get(MODULE_ID, FILTER).sources;
   const savedSources = Array.isArray(saved) ? saved : null;
+  const searchable = entries.map(entry => `${entry.name} ${entry.group}`.toLowerCase());
   const sources = [["world", sbsI18n("swade-better-effects.UI.Worldeffects_edd9ce45af")], ["swade", "SWADE conditions"],
     ...packs().map(pack => [pack.collection, pack.title]).sort((a, b) => a[1].localeCompare(b[1]))];
   const content = `<div class="sbe-effect-picker">
@@ -60,25 +62,47 @@ export async function pickEffect() {
     <details><summary>${sbsI18n("swade-better-effects.UI.Effectsources_736d07d28f")} <small data-source-count></small></summary><div class="sbe-effect-sources">
       ${sources.map(([id, title]) => `<label><input type="checkbox" name="source" value="${esc(id)}" ${!savedSources || savedSources.includes(id) ? "checked" : ""}> ${esc(title)}</label>`).join("")}
     </div><div class="sbe-effect-filter-actions"><button type="button" data-sources="all">${sbsI18n("swade-better-effects.UI.Selectall_1fc9a38765")}</button><button type="button" data-sources="none">${sbsI18n("swade-better-effects.UI.Clearall_29a390f923")}</button></div></details>
-    <div class="sbe-effect-picker-results">${entries.map((entry, index) => `<label data-source="${esc(entry.source)}" data-search="${esc(`${entry.name} ${entry.group}`.toLowerCase())}">
-      <input type="radio" name="entry" value="${index}"><img src="${esc(entry.img || "icons/svg/aura.svg")}" alt=""><span>${esc(entry.name)}<small>${esc(entry.group)}</small></span></label>`).join("")}
-      <p data-empty>${sbsI18n("swade-better-effects.UI.Noeffectsmatchtheselectedsources_1a646bd137")}</p></div></div>`;
+    <div class="sbe-effect-picker-results">
+      <p data-empty>${sbsI18n("swade-better-effects.UI.Noeffectsmatchtheselectedsources_1a646bd137")}</p>
+      <button type="button" data-more hidden>${sbsI18n("SBE.EffectPickerMore")}</button>
+    </div></div>`;
   return foundry.applications.api.DialogV2.prompt({classes: ["sbe-app"], window: {title: sbsI18n("swade-better-effects.UI.Chooseaneffect_2e51d20c1d"), icon: "fa-solid fa-list"}, position: {width: 480}, content, rejectClose: false,
     render: (_event, dialog) => {
       const root = dialog.element.querySelector(".sbe-effect-picker");
       const search = root.querySelector('input[type="search"]');
       const checks = [...root.querySelectorAll('input[name="source"]')];
-      const rows = [...root.querySelectorAll("[data-source]")];
+      const results = root.querySelector(".sbe-effect-picker-results");
+      const more = root.querySelector("[data-more]");
+      const empty = root.querySelector("[data-empty]");
+      let matches = [], shown = 0;
       const selected = () => checks.filter(check => check.checked).map(check => check.value);
+      const nextPage = checked => {
+        const batch = matches.slice(shown, shown + RESULT_PAGE_SIZE);
+        more.insertAdjacentHTML("beforebegin", batch.map(index => {
+          const entry = entries[index];
+          return `<label data-entry data-source="${esc(entry.source)}"><input type="radio" name="entry" value="${index}" ${checked === String(index) ? "checked" : ""}>
+            <img src="${esc(entry.img || "icons/svg/aura.svg")}" alt="" loading="lazy">
+            <span>${esc(entry.name)}<small>${esc(entry.group)}</small></span></label>`;
+        }).join(""));
+        shown += batch.length;
+        more.hidden = shown >= matches.length;
+      };
       const refresh = () => {
         const allowed = new Set(selected());
         root.querySelector("[data-source-count]").textContent = allowed.size === checks.length ? "" : `(${allowed.size} of ${checks.length})`;
         const query = search.value.trim().toLowerCase();
-        for (const row of rows) {
-          row.hidden = !allowed.has(row.dataset.source) || !row.dataset.search.includes(query);
-          if (row.hidden) row.querySelector("input").checked = false;
+        const checked = results.querySelector('input[name="entry"]:checked')?.value;
+        matches = [];
+        for (const [index, entry] of entries.entries()) {
+          if (allowed.has(entry.source) && searchable[index].includes(query)) matches.push(index);
         }
-        root.querySelector("[data-empty]").hidden = rows.some(row => !row.hidden);
+        for (const row of results.querySelectorAll("[data-entry]")) row.remove();
+        shown = 0;
+        empty.hidden = Boolean(matches.length);
+        // Keep the current selection visible if it still matches the filter.
+        const index = checked === undefined ? -1 : matches.indexOf(Number(checked));
+        if (index >= RESULT_PAGE_SIZE) matches.unshift(...matches.splice(index, 1));
+        nextPage(checked);
       };
       const save = () => {
         refresh();
@@ -87,6 +111,11 @@ export async function pickEffect() {
         void pending.catch(error => ui.notifications.error(error.message));
       };
       search.addEventListener("input", refresh);
+      more.addEventListener("click", () => {
+        const first = more.previousElementSibling;
+        nextPage();
+        if (more.hidden) first?.nextElementSibling?.querySelector("input")?.focus();
+      });
       for (const check of checks) check.addEventListener("change", save);
       for (const button of root.querySelectorAll("[data-sources]")) button.addEventListener("click", () => {
         for (const check of checks) check.checked = button.dataset.sources === "all";

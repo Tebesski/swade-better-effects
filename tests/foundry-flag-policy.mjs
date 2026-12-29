@@ -27,11 +27,16 @@ try{
   assert.deepEqual(await page.evaluate(()=>policy.api.getFlags(policy.actor)),["heroic"]);await page.evaluate(()=>policy.actor.sheet.close());
   pass("actors receive ancestry and Size without inheriting item flags");
   await page.evaluate(()=>policy.sword.sheet.render({force:true}));const sheet=page.locator(`#${await page.evaluate(()=>policy.sword.sheet.id)}`);
-  await sheet.locator('[data-action="tab"][data-tab="properties"]').click();input=sheet.locator(".sbe-tags-field input");
-  await input.fill("fire, main-hand");await input.press("Tab");await page.waitForFunction(()=>policy.sword.getFlag("swade-better-effects","excludedTags")?.includes("sword-long"));
+  await sheet.locator('[data-action="tab"][data-tab="properties"]').click();
+  const flagsField=sheet.locator(".sbe-tags-field");
+  input=flagsField.locator('input[type="text"]');
+  await input.fill("fire");await input.press("Enter");
+  await flagsField.getByRole("button",{name:"Remove sword-long",exact:true}).click();
+  await page.waitForFunction(()=>policy.sword.getFlag("swade-better-effects","excludedTags")?.includes("sword-long"));
   assert.deepEqual(await page.evaluate(()=>policy.api.getFlags(policy.sword)),["fire","main-hand"]);
-  await input.fill("fire");await input.press("Tab");await page.waitForFunction(()=>policy.sword.getFlag("swade-better-effects","excludedTags")?.includes("main-hand"));
-  assert.equal(await input.inputValue(),"fire");
+  await flagsField.getByRole("button",{name:"Remove main-hand",exact:true}).click();
+  await page.waitForFunction(()=>policy.sword.getFlag("swade-better-effects","excludedTags")?.includes("main-hand"));
+  assert.equal(await flagsField.getByRole("button",{name:"Edit fire",exact:true}).count(),1);
   // Include stale legacy hand tags to verify the equipment update also cleans stored values.
   await page.evaluate(()=>policy.sword.setFlag("swade-better-effects","tags",["fire","off-hand","two-hands"]));
   const states=[[2,"off-hand"],[4,"main-hand"],[5,"two-hands"],[1,"carried"],[0,"stored"]];
@@ -68,13 +73,11 @@ try{
   await page.evaluate(async()=>{
     [policy.grant]=await policy.sword.createEmbeddedDocuments("ActiveEffect",[{name:"Grant ward",transfer:true,system:{changes:[{key:"sbe.modifyFlag",type:"add",value:"ward",phase:"initial"}]}}]);
     await policy.sword.setFlag("swade-better-effects","flagActivation","carried");await policy.sword.update({"system.equipStatus":1});
-    // SWADE automatically disables item effects when it is put away. Flags
-    // must still require an explicitly active effect in the carried state.
+    // A legacy carried value no longer grants flags, even if the effect is enabled manually.
     await policy.grant.update({disabled:false});
   });
-  assert.deepEqual(await page.evaluate(()=>policy.api.getFlags(policy.actor)),["grant-ward","heroic","ward"]);
-  await page.evaluate(()=>policy.sword.setFlag("swade-better-effects","flagActivation","equipped"));assert.deepEqual(await page.evaluate(()=>policy.api.getFlags(policy.actor)),["heroic"]);
+  assert.deepEqual(await page.evaluate(()=>policy.api.getFlags(policy.actor)),["heroic"]);
   await page.evaluate(()=>policy.sword.update({"system.equipStatus":4}));assert.deepEqual(await page.evaluate(()=>policy.api.getFlags(policy.actor)),["grant-ward","heroic","ward"]);
-  pass("equipped/carried rules allow explicit item effects to grant actor flags, without inheriting the item's own flags");
+  pass("a transferred item effect grants actor flags only while equipped");
   assert.deepEqual(errors,[]);pass("no browser JavaScript errors");
 }catch(e){console.error("Browser errors:",errors);if(shots)await page.screenshot({path:`${shots}/flag-policy-failure.png`}).catch(()=>{});throw e;}finally{await browser.close();}
