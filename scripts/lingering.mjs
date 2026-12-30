@@ -9,7 +9,9 @@ import {criticalFailure} from "./roll-outcomes.mjs";
 import {isDamageFormula} from "./damage-formulas.mjs";
 import {lingeringConfig, lingeringOutcome, resolveOutcomeEffect} from "./lingering-config.mjs";
 import {normalizeFlag} from "./rules.mjs";
-import {LINGERING_APPLIED_TURN, LINGERING_PARENT, isApplicationTurn, outcomeEffects} from "./lingering-effects.mjs";
+import {LEGACY_ROLL, LINGERING_APPLIED_TURN, LINGERING_PARENT, LINGERING_REQUESTS, LINGERING_SCHEDULE,
+  LINGERING_STATE, hasLingeringSchedule, isApplicationTurn, lingeringBehaviours, lingeringRollState, lingeringRollStateKey, outcomeEffects} from "./lingering-effects.mjs";
+import {lingeringCombatant, registerLingeringSchedule} from "./lingering-schedule.mjs";
 import {inferLingeringSource, rollLingeringOpposition} from "./lingering-opposition.mjs";
 import {lingeringRollFlags} from "./request-data.mjs";
 import {sendTurnMessages} from "./effect-chat.mjs";
@@ -19,7 +21,6 @@ import {blockImmuneEffect} from "./immunity-notices.mjs";
 import {damageResolution, lingeringDamageMessage} from "./inline-damage.mjs";
 
 const pending = new Map();
-const stateKey = "lingeringState";
 const markerKey = "lingeringProgress";
 const resultQuery = `${MODULE_ID}.lingeringResult`;
 const rerollTimeout = 120_000;
@@ -46,9 +47,10 @@ async function handleRollAction({messageUuid, action, claimId}, {user}) {
   if (!context.request?.lingering || !data || !request.author?.isGM) throw new Error(sbsI18n("swade-better-effects.UI.Invalidlingeringrequest_5247db74cf"));
   return enqueue(data.effectUuid, async () => {
     const effect = foundry.utils.fromUuidSync(data.effectUuid);
-    const state = effect?.getFlag(MODULE_ID, stateKey);
+    const state = lingeringRollState(effect, data);
     if (!effect?.modifiesActor || !effect.actor.testUserPermission(user, "OWNER")
       || state?.requestId !== request.id || state.resultUuid !== message.uuid) throw new Error(sbsI18n("swade-better-effects.UI.Thislingeringresultisnolonger_ca45cdd036"));
+    const stateKey = lingeringRollStateKey(data.behaviourId);
     if (action === "apply" && !lingeringRerollPending(state) && !state.resolved) {
       await resolveRequest(message, context, request, data);
       return true;
@@ -86,52 +88,65 @@ async function requestAtTurn(combat, combatant, timing, turn) {
   const turnKey = `${combat.id}:${combatant.id}:${turn.round}:${turn.turn}:${timing}`;
   for (const candidate of [...actor.allApplicableEffects()]) {
     const configured = candidate.getFlag(MODULE_ID, "lingering");
-    if (!configured?.enabled || (configured.timing === "start" ? "start" : "end") !== timing || !candidate.modifiesActor) continue;
+    const rowsAtTurn = config => lingeringBehaviours(config).filter(row => row.type === "roll" && row.round === null
+      && (row.timing === "start" ? "start" : "end") === timing);
+    if (!configured?.enabled || !rowsAtTurn(configured).length || !candidate.modifiesActor) continue;
     await enqueue(candidate.uuid, async () => {
       const effect = foundry.utils.fromUuidSync(candidate.uuid);
       if (!effect?.modifiesActor) return;
-      const config = lingeringConfig(effect.getFlag(MODULE_ID, "lingering"));
-      if (!config.enabled || config.timing !== timing) return;
+      const config = effect.getFlag(MODULE_ID, "lingering");
+      if (!config?.enabled) return;
       // Only skip the turn during which this actor received the effect.
       // An effect applied during another actor's turn may request on the next
       // turn of its owner, including later in the same round.
       const applied = effect.getFlag(MODULE_ID, LINGERING_APPLIED_TURN) ?? effect.start;
-      if (config.followingTurns && isApplicationTurn(applied, combat, combatant, turn)) return;
-      const stored = effect.getFlag(MODULE_ID, stateKey);
-      const state = stored?.effectUuid === effect.uuid ? stored : null;
-      if (state?.turnKey === turnKey || lingeringRerollPending(state)
-        || (!state?.rerollPending && state?.requestId && !state.resolved && game.messages.has(state.requestId))) return;
-      const opposition = config.tnMode === "opposed" ? await rollLingeringOpposition(effect, config, combatant.token) : null;
-      if (config.tnMode === "opposed" && !opposition) return;
-      // The source roll may take time. Recheck that the parent still applies.
-      if (!foundry.utils.fromUuidSync(effect.uuid)?.modifiesActor) return;
-      const request = buildRollRequest({trait: config.trait, tn: opposition?.total ?? config.tn,
-        modifier: config.modifier, flags: lingeringRollFlags(documentFlags(effect), !!opposition), allowFormula: true});
-      const requestId = foundry.utils.randomID();
-      await effect.setFlag(MODULE_ID, stateKey, {effectUuid: effect.uuid, requestId, turnKey, resolved: false,
-        resultUuid: null, rerollPending: false, appliedUuids: [], attemptProgress: state?.progress ?? 0,
-        progress: state?.progress ?? 0});
-      const token = combatant.token;
-      const progress = config.required > 1 ? ` · ${state?.progress ?? 0}/${config.required} successes` : "";
-      const name = `${token?.name ?? actor.name} · ${effect.name}${progress}`;
-      try {
-        const posted = await postLingeringRequest(request, {effectUuid: effect.uuid, tokenUuid: token?.uuid ?? null, opposition},
-          {id: requestId, name});
-        if (!posted) throw new Error(sbsI18n("swade-better-effects.UI.Thelingeringrequestwasnotcreated_50dca9174e"));
-        await Promise.resolve(finishLingeringCounters(actor, state?.counterReceipt))
-          .catch(error => console.error(`${MODULE_ID} | Lingering counters`, error));
-      } catch (error) {
-        if (state) await effect.setFlag(MODULE_ID, stateKey, state);
-        else await effect.unsetFlag(MODULE_ID, stateKey);
-        throw error;
+      for (const row of rowsAtTurn(config)) {
+        if (row.followingTurns !== false && isApplicationTurn(applied, combat, combatant, turn)) continue;
+        await requestFor(effect, row, combatant.token, turnKey);
       }
     });
   }
 }
 
-async function progressMarker(effect, progress, required) {
+async function requestFor(effect, row, token, turnKey) {
+  const config = lingeringConfig(row);
+  const {actor} = effect;
+  const stateKey = lingeringRollStateKey(row.id);
+  const stored = effect.getFlag(MODULE_ID, stateKey);
+  const state = stored?.effectUuid === effect.uuid ? stored : null;
+  if (state?.turnKey === turnKey || lingeringRerollPending(state)
+    || (!state?.rerollPending && state?.requestId && !state.resolved && game.messages.has(state.requestId))) return;
+  const opposition = config.tnMode === "opposed" ? await rollLingeringOpposition(effect, config, token) : null;
+  if (config.tnMode === "opposed" && !opposition) return;
+  // The source roll may take time. Recheck that the parent still applies.
+  if (!foundry.utils.fromUuidSync(effect.uuid)?.modifiesActor) return;
+  const request = buildRollRequest({trait: config.trait, tn: opposition?.total ?? config.tn,
+    modifier: config.modifier, flags: lingeringRollFlags(documentFlags(effect), !!opposition), allowFormula: true});
+  const requestId = foundry.utils.randomID();
+  await effect.setFlag(MODULE_ID, stateKey, {effectUuid: effect.uuid, requestId, turnKey, resolved: false,
+    resultUuid: null, rerollPending: false, appliedUuids: [], attemptProgress: state?.progress ?? 0, progress: state?.progress ?? 0});
+  const progress = config.required > 1 ? ` · ${state?.progress ?? 0}/${config.required} successes` : "";
+  const name = `${token?.name ?? actor.name} · ${effect.name}${progress}`;
+  try {
+    const posted = await postLingeringRequest(request, {effectUuid: effect.uuid, behaviourId: row.id, tokenUuid: token?.uuid ?? null, opposition},
+      {id: requestId, name});
+    if (!posted) throw new Error(sbsI18n("swade-better-effects.UI.Thelingeringrequestwasnotcreated_50dca9174e"));
+    await Promise.resolve(finishLingeringCounters(actor, state?.counterReceipt))
+      .catch(error => console.error(`${MODULE_ID} | Lingering counters`, error));
+  } catch (error) {
+    if (state) await effect.setFlag(MODULE_ID, stateKey, state);
+    else await effect.unsetFlag(MODULE_ID, stateKey);
+    throw error;
+  }
+}
+
+const markerBehaviourKey = "lingeringProgressBehaviour";
+const isProgressMarker = (marker, effect, id) => marker.getFlag(MODULE_ID, markerKey) === effect.uuid
+  && (!id || (marker.getFlag(MODULE_ID, markerBehaviourKey) ?? LEGACY_ROLL) === id);
+
+async function progressMarker(effect, progress, required, id) {
   const actor = effect.actor;
-  const existing = actor.effects.find(marker => marker.getFlag(MODULE_ID, markerKey) === effect.uuid);
+  const existing = actor.effects.find(marker => isProgressMarker(marker, effect, id));
   const name = `${effect.name} · ${progress}/${required} successes`;
   if (existing) {
     // Older markers explicitly excluded their generated name flag.
@@ -140,12 +155,12 @@ async function progressMarker(effect, progress, required) {
     return existing.update({name, [`flags.${MODULE_ID}.excludedTags`]: excludedTags});
   }
   return actor.createEmbeddedDocuments("ActiveEffect", [{name, img: effect.img, origin: effect.uuid,
-    transfer: false, flags: {[MODULE_ID]: {[markerKey]: effect.uuid}}}]);
+    transfer: false, flags: {[MODULE_ID]: {[markerKey]: effect.uuid, [markerBehaviourKey]: id}}}]);
 }
 
-async function removeProgress(effect) {
+async function removeProgress(effect, id) {
   const actor = effect.actor;
-  const markers = actor?.effects.filter(marker => marker.getFlag(MODULE_ID, markerKey) === effect.uuid);
+  const markers = actor?.effects.filter(marker => isProgressMarker(marker, effect, id));
   if (markers?.length) await actor.deleteEmbeddedDocuments("ActiveEffect", markers.map(marker => marker.id));
 }
 
@@ -158,12 +173,13 @@ async function removeDependentEffects(effect) {
 async function resolveRequest(message, context, request, data) {
   const effect = foundry.utils.fromUuidSync(data.effectUuid);
   const actor = effect?.actor;
-  const state = effect?.getFlag(MODULE_ID, stateKey);
+  const state = lingeringRollState(effect, data);
   if (!effect?.modifiesActor || state?.requestId !== request.id || state.resolved ||
     context.request.actorUuid !== actor.uuid || context.actorUuid !== actor.uuid ||
     !message.author || !actor.testUserPermission(message.author, "OWNER")) return;
-  const config = lingeringConfig(effect.getFlag(MODULE_ID, "lingering"));
-  if (!config.enabled) return;
+  const id = data.behaviourId ?? LEGACY_ROLL;
+  const config = lingeringConfig(lingeringBehaviours(effect.getFlag(MODULE_ID, "lingering")).find(row => row.id === id));
+  const stateKey = lingeringRollStateKey(id);
   const roll = damageRoll(message);
   const total = roll?.total;
   if (!Number.isFinite(total)) return;
@@ -228,36 +244,54 @@ async function resolveRequest(message, context, request, data) {
     await removeProgress(effect);
     await removeDependentEffects(effect);
     if (effect.parent === actor) await effect.delete();
-    else await effect.update({disabled: true, [`flags.${MODULE_ID}.-=${stateKey}`]: null});
+    else await effect.update({disabled: true});
   } else if (config.required > 1) {
-    if (progress) await progressMarker(effect, progress, config.required);
-    else await removeProgress(effect);
+    if (progress) await progressMarker(effect, progress, config.required, id);
+    else await removeProgress(effect, id);
   }
   await message.update({[`flags.${MODULE_ID}.lingeringResult`]: summary});
 }
 
 export function registerLingeringEffects() {
   CONFIG.queries[resultQuery] = handleRollAction;
-  const appliedTurn = () => CONFIG.ActiveEffect.documentClass.getEffectStart();
+  const appliedTurn = (actor, scheduled) => CONFIG.ActiveEffect.documentClass.getEffectStart(
+    scheduled ? lingeringCombatant(actor)?.parent ?? null : game.combat);
   Hooks.on("preCreateActiveEffect", (effect, _data, options) => {
     if (effect.actor && !options.revertingDamage) {
       const source = inferLingeringSource(effect);
-      effect.updateSource({[`flags.${MODULE_ID}.${LINGERING_APPLIED_TURN}`]: appliedTurn(),
-        ...(source ? {[`flags.${MODULE_ID}.lingeringSource`]: source} : {})});
+      const flags = {...effect.flags[MODULE_ID],
+        [LINGERING_APPLIED_TURN]: appliedTurn(effect.actor, hasLingeringSchedule(effect.getFlag(MODULE_ID, "lingering"))),
+        ...(source ? {lingeringSource: source} : {})};
+      delete flags[LINGERING_SCHEDULE];
+      delete flags[LINGERING_STATE];
+      delete flags[LINGERING_REQUESTS];
+      effect.updateSource({flags: {...effect.flags, [MODULE_ID]: flags}}, {recursive: false});
     }
   });
   Hooks.on("preCreateItem", item => {
     if (!item.actor || !item.effects.size) return;
-    const turn = appliedTurn();
-    item.updateSource({effects: item._source.effects.map(effect => ({
-      ...effect, flags: {...effect.flags, [MODULE_ID]: {...effect.flags?.[MODULE_ID], [LINGERING_APPLIED_TURN]: turn}}
-    }))});
+    const turn = appliedTurn(item.actor, item.effects.some(effect => hasLingeringSchedule(effect.getFlag(MODULE_ID, "lingering"))));
+    item.updateSource({effects: item._source.effects.map(effect => {
+      const flags = {...effect.flags?.[MODULE_ID], [LINGERING_APPLIED_TURN]: turn};
+      delete flags[LINGERING_SCHEDULE];
+      delete flags[LINGERING_STATE];
+      delete flags[LINGERING_REQUESTS];
+      return {...effect, flags: {...effect.flags, [MODULE_ID]: flags}};
+    })});
   });
-  Hooks.on("preUpdateActiveEffect", (effect, changes) => {
-    if (effect.actor && effect.disabled && changes.disabled === false) {
-      foundry.utils.setProperty(changes, `flags.${MODULE_ID}.${LINGERING_APPLIED_TURN}`, appliedTurn());
+  Hooks.on("preUpdateActiveEffect", (effect, changes, options) => {
+    if (!effect.actor || options.revertingDamage) return;
+    const updated = changes.flags?.[MODULE_ID]?.lingering ?? changes[`flags.${MODULE_ID}.lingering`];
+    const enabled = updated?.enabled ?? changes[`flags.${MODULE_ID}.lingering.enabled`];
+    const started = enabled === true && !effect.getFlag(MODULE_ID, "lingering")?.enabled;
+    if (started || effect.disabled && changes.disabled === false) {
+      const config = {...effect.getFlag(MODULE_ID, "lingering"), ...updated, ...(enabled === undefined ? {} : {enabled})};
+      foundry.utils.setProperty(changes, `flags.${MODULE_ID}.${LINGERING_APPLIED_TURN}`, appliedTurn(effect.actor, hasLingeringSchedule(config)));
+      if (effect.getFlag(MODULE_ID, LINGERING_SCHEDULE)) changes[`flags.${MODULE_ID}.${LINGERING_SCHEDULE}`] = new foundry.data.operators.ForcedDeletion();
+      options.sbeActivateLingering = true;
     }
   });
+  registerLingeringSchedule(enqueue, requestFor);
   const combat = CONFIG.Combat.documentClass.prototype;
   for (const [method, timing] of [["_onStartTurn", "start"], ["_onEndTurn", "end"]]) {
     wrapMethod(combat, method, async function (original, combatant, turn) {
@@ -276,7 +310,7 @@ export function registerLingeringEffects() {
     if (!data || !request.author?.isGM || !request.getFlag(MODULE_ID, "rollRequest")) return;
     void enqueue(data.effectUuid, async () => {
       const effect = foundry.utils.fromUuidSync(data.effectUuid);
-      const state = effect?.getFlag(MODULE_ID, stateKey);
+      const state = lingeringRollState(effect, data);
       if (!effect?.modifiesActor || state?.requestId !== request.id
         || context.actorUuid !== effect.actor.uuid || context.request.actorUuid !== effect.actor.uuid
         || !effect.actor.testUserPermission(message.author, "OWNER")) return;
@@ -290,7 +324,8 @@ export function registerLingeringEffects() {
       if (previous?.getFlag(MODULE_ID, "lingeringResult")) {
         await previous.setFlag(MODULE_ID, "lingeringResult.replaced", true);
       }
-      await effect.setFlag(MODULE_ID, stateKey, {...state, resultUuid: message.uuid, rerollPending: false, resolved: false});
+      await effect.setFlag(MODULE_ID, lingeringRollStateKey(data.behaviourId),
+        {...state, resultUuid: message.uuid, rerollPending: false, resolved: false});
       // Refresh the result card after the GM accepts it as the current attempt.
       await message.setFlag(MODULE_ID, "lingeringReady", true);
       await resolveRequest(message, context, request, data);
@@ -298,31 +333,30 @@ export function registerLingeringEffects() {
   }
   Hooks.on("createChatMessage", evaluateRequest);
   Hooks.on("updateChatMessage", (message, changes) => { if (changes.rolls) evaluateRequest(message); });
-  Hooks.on("deleteActiveEffect", effect => {
-    if (game.user.isActiveGM) void enqueue(effect.uuid, async () => {
-      await finishLingeringCounters(effect.actor, effect.getFlag(MODULE_ID, stateKey)?.counterReceipt);
+  const ownsRollState = effect => effect.getFlag(MODULE_ID, LINGERING_STATE) || effect.getFlag(MODULE_ID, LINGERING_REQUESTS);
+  function cleanup(effect, clear = false) {
+    if (!game.user.isActiveGM || !effect.actor || !ownsRollState(effect)) return;
+    void enqueue(effect.uuid, async () => {
+      const legacy = effect.getFlag(MODULE_ID, LINGERING_STATE);
+      const requests = effect.getFlag(MODULE_ID, LINGERING_REQUESTS);
+      for (const attempt of [legacy, ...Object.values(requests ?? {})]) {
+        if (attempt?.counterReceipt) await finishLingeringCounters(effect.actor, attempt.counterReceipt);
+      }
       await removeProgress(effect);
       await removeDependentEffects(effect);
+      if (!clear) return;
+      if (legacy) await effect.unsetFlag(MODULE_ID, LINGERING_STATE);
+      if (requests) await effect.unsetFlag(MODULE_ID, LINGERING_REQUESTS);
     });
-  });
+  }
+  Hooks.on("deleteActiveEffect", effect => cleanup(effect));
   Hooks.on("updateActiveEffect", (effect, changes) => {
-    if (!game.user.isActiveGM) return;
     if (changes.disabled === true || changes.duration?.expired === true || changes["duration.expired"] === true
-      || effect.getFlag(MODULE_ID, stateKey) && !effect.getFlag(MODULE_ID, "lingering")?.enabled) {
-      void enqueue(effect.uuid, async () => {
-        await finishLingeringCounters(effect.actor, effect.getFlag(MODULE_ID, stateKey)?.counterReceipt);
-        await removeProgress(effect);
-        await removeDependentEffects(effect);
-        if (effect.getFlag(MODULE_ID, stateKey)) await effect.unsetFlag(MODULE_ID, stateKey);
-      });
+      || !effect.getFlag(MODULE_ID, "lingering")?.enabled) {
+      cleanup(effect, true);
     }
   });
   Hooks.on("deleteItem", item => {
-    if (!game.user.isActiveGM) return;
-    for (const effect of item.effects) void enqueue(effect.uuid, async () => {
-      await finishLingeringCounters(item.actor, effect.getFlag(MODULE_ID, stateKey)?.counterReceipt);
-      await removeProgress(effect);
-      await removeDependentEffects(effect);
-    });
+    for (const effect of item.effects) cleanup(effect);
   });
 }

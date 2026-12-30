@@ -10,6 +10,7 @@ import {openRollRequestLibrary, registerRollRequestSettings, savedRollRequests, 
 import {lingeringDamageRoll, openDamageRequest} from "./damage.mjs";
 import {damageResolution, lingeringDamageMessage, revertDamageResolution} from "./inline-damage.mjs";
 import {lingeringRerollPending, lingeringRollAction} from "./lingering.mjs";
+import {LINGERING_REQUESTS, LINGERING_STATE, lingeringRollState} from "./lingering-effects.mjs";
 import {rollRestricted} from "./restrictions.mjs";
 import {refreshMountedChatMessage} from "./chat-flags.mjs";
 
@@ -161,7 +162,12 @@ export function installRollRequests() {
     if (changes.system?.bennies || Object.hasOwn(changes, "system.bennies.value")) refreshLingering(actor);
   });
   Hooks.on("updateActiveEffect", (effect, changes) => {
-    if (changes.flags?.[MODULE_ID]?.lingeringState || Object.hasOwn(changes, `flags.${MODULE_ID}.lingeringState`)) refreshLingering(effect.actor);
+    const flags = changes.flags?.[MODULE_ID] ?? {};
+    const keys = Object.keys(changes);
+    if ([LINGERING_STATE, LINGERING_REQUESTS, "lingering"].some(key => Object.hasOwn(flags, key) || Object.hasOwn(flags, `-=${key}`)
+      || keys.some(path => path === `flags.${MODULE_ID}.${key}` || path.startsWith(`flags.${MODULE_ID}.${key}.`)))) {
+      refreshLingering(effect.actor);
+    }
   });
   Hooks.on("deleteActiveEffect", effect => refreshLingering(effect.actor));
   Hooks.on("getSceneControlButtons", controls => {
@@ -232,7 +238,7 @@ export async function rollRequestedTrait(message, actorUuid) {
   const lingering = message.getFlag(MODULE_ID, "lingeringRequest");
   if (lingering) {
     const effect = foundry.utils.fromUuidSync(lingering.effectUuid);
-    const state = effect?.getFlag(MODULE_ID, "lingeringState");
+    const state = lingeringRollState(effect, lingering);
     if (!effect?.modifiesActor || !effect.actor?.isOwner || state?.requestId !== message.id || state?.resolved) {
       throw new Error(sbsI18n("swade-better-effects.UI.Thislingeringrollisnolonger_056f51a7cb"));
     }
@@ -322,7 +328,7 @@ export function renderRollRequest(message, html) {
     const lingering = message.getFlag(MODULE_ID, "lingeringRequest");
     for (const button of html.querySelectorAll(".sbe-request-roll")) {
       const effect = lingering && foundry.utils.fromUuidSync(lingering.effectUuid);
-      const state = effect?.getFlag(MODULE_ID, "lingeringState");
+      const state = lingering && lingeringRollState(effect, lingering);
       button.disabled = application ? !recipient.actor.isOwner
         : lingering ? !!lingering.resolved || !(effect?.modifiesActor && effect.actor?.isOwner && state?.requestId === message.id && !state.resolved)
         : !availableActors().length;
@@ -333,7 +339,7 @@ export function renderRollRequest(message, html) {
         catch (error) { ui.notifications.error(error.message, {console: true}); }
         finally {
           if (lingering) {
-            const latest = effect?.getFlag(MODULE_ID, "lingeringState");
+            const latest = lingeringRollState(effect, lingering);
             button.disabled = !(effect?.modifiesActor && latest?.requestId === message.id && !latest.resolved);
           }
         }
@@ -358,13 +364,13 @@ function renderLingeringControls(message, summary, context) {
   const binding = request?.getFlag(MODULE_ID, "lingeringRequest");
   const effect = binding && foundry.utils.fromUuidSync(binding.effectUuid);
   const actor = effect?.actor;
-  const state = effect?.getFlag(MODULE_ID, "lingeringState");
+  const state = binding && lingeringRollState(effect, binding);
   if (!actor?.isOwner || !effect.modifiesActor || state?.resultUuid !== message.uuid) return;
   const controls = document.createElement("div");
   controls.className = "sbe-lingering-controls flexrow";
   let busy = false;
   const refresh = () => {
-    const latest = effect.getFlag(MODULE_ID, "lingeringState");
+    const latest = lingeringRollState(effect, binding);
     for (const button of controls.children) button.disabled = busy || lingeringRerollPending(latest)
       || latest?.resultUuid !== message.uuid;
   };

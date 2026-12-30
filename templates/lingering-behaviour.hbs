@@ -1,0 +1,32 @@
+<details class="sbe-lingering-behaviour" data-lingering-id="{{id}}" data-lingering-type="{{type}}" {{#if open}}open{{/if}}>
+  <summary>{{label}}</summary>
+  <div class="sbe-lingering-schedule">
+    {{#if roll}}<label>{{localize "SBE.Lingering.Frequency"}}
+      <select data-lingering-frequency>
+        <option value="round" {{#unless repeat}}selected{{/unless}}>{{localize "SBE.Lingering.ExactRound"}}</option>
+        <option value="turn" {{#if repeat}}selected{{/if}}>{{localize "SBE.Lingering.EveryTurn"}}</option>
+      </select>
+    </label>{{/if}}
+    <label data-lingering-fixed>{{localize "SBE.Lingering.Round"}}
+      <input type="number" data-lingering-round min="1" step="1" value="{{round}}">
+    </label>
+    <label data-lingering-fixed>{{localize "SBE.Lingering.Timing"}}
+      <select data-lingering-timing>
+        <option value="start" {{#unless end}}selected{{/unless}}>{{localize "SBE.Lingering.RoundStart"}}</option>
+        <option value="end" {{#if end}}selected{{/if}}>{{localize "SBE.Lingering.RoundEnd"}}</option>
+      </select>
+    </label>
+    <button type="button" data-remove-lingering aria-label="{{localize "SBE.Lingering.Remove"}}" title="{{localize "SBE.Lingering.Remove"}}"><i class="fa-solid fa-trash" inert></i></button>
+  </div>
+  {{#if roll}}{{{roll}}}{{/if}}
+  {{#if message}}<button type="button" data-lingering-message>{{localize "SBE.ChatBehaviour.Configure"}}</button>{{/if}}
+  {{#if macro}}
+    <div data-lingering-macro class="form-group stacked">
+      <label for="sbe-lingering-macro-{{id}}">{{localize "swade-better-effects.UI.Macro_cdf16ec115"}}</label>
+      <div class="form-fields">
+        <input id="sbe-lingering-macro-{{id}}" name="macroUuid" type="text" value="{{macroUuid}}" placeholder="{{localize "swade-better-effects.UI.Dropamacroorenterits_1d233d662f"}}">
+        <button type="button" class="sbe-outcome-effect-link" hidden><img alt=""><span></span></button>
+      </div>
+    </div>
+  {{/if}}
+</details>

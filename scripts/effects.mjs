@@ -87,11 +87,14 @@ export function collectRollEffects(actor, item, ownerFlags) {
   return collectActorChanges(actor, item, ownerFlags, {rules: [], notes: [], levelFlags: []});
 }
 
-export function wrapMethod(object, name, wrapper) {
+export function wrapMethod(object, name, wrapper, id = "default") {
   const original = object[name];
-  if (typeof original !== "function" || original.sbeWrapped) return;
+  if (typeof original !== "function") return;
+  const wrappers = original.sbeWrappers ?? (original.sbeWrapped ? ["default"] : []);
+  if (wrappers.includes(id)) return;
   const replacement = function (...args) { return wrapper.call(this, original.bind(this), ...args); };
   Object.defineProperty(replacement, "sbeWrapped", {value: true});
+  Object.defineProperty(replacement, "sbeWrappers", {value: [...wrappers, id]});
   object[name] = replacement;
 }
 
@@ -204,6 +207,8 @@ export function effectApplicationData(effect, origin, binding) {
   source.flags ??= {};
   const flags = source.flags[MODULE_ID] = {...source.flags[MODULE_ID], templateUuid: origin};
   delete flags.lingeringState;
+  delete flags.lingeringRequests;
+  delete flags.lingeringSchedule;
   delete flags.lingeringParent;
   delete flags.lingeringAppliedTurn;
   delete flags.lingeringSource;

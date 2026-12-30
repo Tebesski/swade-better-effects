@@ -32,6 +32,26 @@
     }
   },
   "SBE": {
+    "Lingering": {
+      "Behaviour": "Behaviour",
+      "Add": "Add Behaviour",
+      "Remove": "Remove behaviour",
+      "Message": "Send Message",
+      "Macro": "Execute Macro",
+      "Frequency": "Frequency",
+      "ExactRound": "Once",
+      "EveryTurn": "Every turn",
+      "Round": "Effect round",
+      "Timing": "Timing",
+      "RoundStart": "Start of round",
+      "RoundEnd": "End of round",
+      "Immediate": "Immediately on application",
+      "RoundSummary": "Round {round} · {timing}",
+      "NoBehaviours": "Add at least one behaviour to this Lingering effect.",
+      "ConfigureMessage": "Configure each scheduled message before saving.",
+      "MacroUnavailable": "The Lingering macro is unavailable or the actor’s owner cannot execute it.",
+      "MacroOwnerOffline": "The Lingering macro requires a connected owner of {name}."
+    },
     "Regeneration": {
       "Name": "Regeneration",
       "Configure": "Configure Regeneration",

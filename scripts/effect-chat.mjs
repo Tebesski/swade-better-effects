@@ -10,7 +10,7 @@ const MODES = {public: "PublicCharacter", gm: "PrivateGM", blind: "BlindGM", sel
 const TIMES = {end: "AtTurnEnd", start: "AtTurnStart", gain: "OnReceivingFlag", loss: "OnLosingFlag"};
 const text = key => game.i18n.localize(`SBE.ChatBehaviour.${key}`);
 
-export function configureEffectChat(rule = {}) {
+export function configureEffectChat(rule = {}, {scheduled = false} = {}) {
   const form = document.createElement("div");
   function field(name, key, control) {
     const group = document.createElement("label");
@@ -28,13 +28,12 @@ export function configureEffectChat(rule = {}) {
     return select;
   }
   field("mode", "Mode", choices(MODES, rule.mode ?? "public"));
-  const timing = choices(TIMES, rule.timing ?? "end");
-  field("timing", "Timing", timing);
-  const flag = document.createElement("input");
-  Object.assign(flag, {type: "text", autocomplete: "off", placeholder: "wounded-*"});
-  flag.setAttribute("value", rule.flag ?? "");
-  const flagField = field("flag", "FlagPattern", flag);
-  flagField.dataset.chatFlag = "";
+  if (!scheduled) {
+    field("timing", "Timing", choices(TIMES, rule.timing ?? "end"));
+    const flag = Object.assign(document.createElement("input"), {type: "text", autocomplete: "off",
+      placeholder: "wounded-*", defaultValue: rule.flag ?? ""});
+    field("flag", "FlagPattern", flag).dataset.chatFlag = "";
+  }
   const editor = foundry.applications.elements.HTMLProseMirrorElement.create({
     name: "sbeChatMessage", value: rule.html ?? "", height: 200
   });
@@ -42,6 +41,7 @@ export function configureEffectChat(rule = {}) {
   return foundry.applications.api.DialogV2.prompt({
     classes: ["sbe-app"], window: {title: text("Name")}, position: {width: 540}, content: form, rejectClose: false,
     render: (_event, dialog) => {
+      if (scheduled) return;
       const timing = dialog.element.querySelector('[name="timing"]');
       const group = dialog.element.querySelector("[data-chat-flag]");
       const toggle = () => { group.hidden = !["gain", "loss"].includes(timing.value); };
@@ -50,20 +50,25 @@ export function configureEffectChat(rule = {}) {
     },
     ok: {label: text("Save"), callback: (_event, button) => {
       const {mode, timing, flag} = button.form.elements;
-      return validateEffectChat({mode: mode.value, timing: timing.value, flag: flag.value,
-        html: button.form.querySelector("prose-mirror").value});
+      const data = {mode: mode.value, html: button.form.querySelector("prose-mirror").value};
+      return scheduled ? validateChatContent(data) : validateEffectChat({...data, timing: timing.value, flag: flag.value});
     }}
   });
 }
 
-export function validateEffectChat(data = {}) {
-  const {mode, timing} = data;
-  const flag = normalizePattern(data.flag);
+export function validateChatContent(data = {}) {
+  const {mode} = data;
   const html = cleanRollNote(data.html);
-  if (!Object.hasOwn(MODES, mode) || !Object.hasOwn(TIMES, timing)
-    || (["gain", "loss"].includes(timing) && !flag)
+  if (!Object.hasOwn(MODES, mode)
     || (!html.replace(/<[^>]*>/g, "").trim() && !/<img\b/i.test(html))) throw new Error(text("Invalid"));
-  return {mode, timing, html, ...(["gain", "loss"].includes(timing) ? {flag} : {})};
+  return {mode, html};
+}
+
+export function validateEffectChat(data = {}) {
+  const {timing} = data;
+  const flag = normalizePattern(data.flag);
+  if (!Object.hasOwn(TIMES, timing) || (["gain", "loss"].includes(timing) && !flag)) throw new Error(text("Invalid"));
+  return {...validateChatContent(data), timing, ...(["gain", "loss"].includes(timing) ? {flag} : {})};
 }
 
 export function changedFlagMatches(timing, pattern, previous, current) {
@@ -102,7 +107,7 @@ const report = error => console.error(`${MODULE_ID} | Effect chat`, error);
 const authority = actor => game.users.activeGM ?? game.users.find(user => user.active && actor.testUserPermission(user, "OWNER"));
 const flagsFor = (actor, token) => documentFlags(actor, token ?? actor.token);
 
-async function post(actor, token, {rule, effect}, userId) {
+export async function postEffectChat(actor, token, {rule, effect}, userId) {
   const ChatMessage = CONFIG.ChatMessage.documentClass;
   const html = cleanRollNote(rule.html, {publicContent: true}).replace(/@level\b/g, String(effectLevel(effect)));
   const content = await foundry.applications.ux.TextEditor.implementation.enrichHTML(html, {
@@ -130,7 +135,7 @@ export async function sendTurnMessages(combat, combatant, timing, turn) {
   if (sentTurns.size > 400) sentTurns.delete(sentTurns.values().next().value);
   const flags = flagsFor(actor, combatant.token);
   for (const entry of rules) if (testPredicate(entry.predicate, {actor: flags})) {
-    await post(actor, combatant.token, entry).catch(report);
+    await postEffectChat(actor, combatant.token, entry).catch(report);
   }
 }
 
@@ -153,7 +158,7 @@ export function registerEffectChat() {
     for (const entry of rules) {
       const {timing, flag} = entry.rule;
       if (changedFlagMatches(timing, flag, previous, current) && testPredicate(entry.predicate, context)) {
-        void post(actor, token, entry, userId).catch(report);
+        void postEffectChat(actor, token, entry, userId).catch(report);
       }
     }
   }

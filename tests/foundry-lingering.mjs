@@ -3,6 +3,7 @@ import {createRequire} from "node:module";
 const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const browser = await chromium.launch({executablePath: process.env.PLAYWRIGHT_EXECUTABLE});
 const page = await browser.newPage({viewport: {width: 1440, height: 1000}});
+await page.addInitScript(() => localStorage.setItem("core.noCanvas", "true"));
 page.on("pageerror", error => console.log("PAGE ERROR", error.message));
 page.on("console", m => { if (m.type() === "error") console.log(m.text()); });
 try {
@@ -22,24 +23,25 @@ try {
       lingering: {enabled: true, timing: "start", trait: "vigor", tn: 4, required: 2, followingTurns: false,
         outcomes: {success: {progress: 1, message: "Success note preserved"}, fail: {progress: 0, message: "Failure note preserved", effects: [{uuid: source.uuid, removeWithParent: false}]}}}
     }}}]);
-    const combat = await Combat.create({round: 1, turn: 0, combatants: [{actorId: actor.id, name: actor.name, initiative: 10}]});
+    const combat = await Combat.create({active: false, combatants: [{actorId: actor.id, name: actor.name, initiative: 10}]});
     Object.assign(lingerQA, {effect, combat});
     CONFIG.Dice.randomUniform = () => .45;
     await combat._onStartTurn(combat.combatants.contents[0], {round: 1, turn: 0});
   });
   await page.waitForFunction(() => lingerQA.effect.getFlag(lingerQA.id, "lingeringState")?.requestId);
   async function roll() {
+    await page.waitForFunction(() => game.messages.has(lingerQA.effect.getFlag(lingerQA.id, "lingeringState")?.requestId));
     await page.evaluate(async () => {
       const {rollRequestedTrait} = await import("/modules/swade-better-effects/scripts/requests.mjs");
       const request = game.messages.get(lingerQA.effect.getFlag(lingerQA.id, "lingeringState").requestId);
       void rollRequestedTrait(request);
     });
-    await page.locator(".swade.roll-dialog").getByRole("button", {name: "Roll", exact: true}).click();
+    await page.locator(".swade.roll-dialog button[type=submit]").first().click();
   }
   await roll();
   await page.waitForFunction(() => lingerQA.effect.getFlag(lingerQA.id, "lingeringState")?.resolved);
   assert.equal(await page.evaluate(() => lingerQA.effect.getFlag(lingerQA.id, "lingeringState").progress), 0);
-  await page.waitForFunction(() => lingerQA.actor.effects.some(e => e.name === "Failure consequence"));
+  await page.waitForFunction(() => lingerQA.actor.effects.some(effect => effect.origin === lingerQA.source.uuid));
   await page.evaluate(() => lingerQA.actor.update({"system.attributes.vigor.die.modifier": 0}));
   assert.equal(await page.getByRole("button", {name: "Apply Outcome", exact: true}).count(), 0);
   const first = await page.evaluate(() => lingerQA.effect.getFlag(lingerQA.id, "lingeringState").resultUuid);
@@ -47,13 +49,13 @@ try {
   const chooser = page.locator(".dialog").filter({hasText: "Reroll Lingering Roll"});
   await chooser.getByRole("button", {name: "Benny", exact: true}).waitFor();
   await chooser.getByRole("button", {name: "Free", exact: true}).click();
-  await page.locator(".swade.roll-dialog").getByRole("button", {name: "Roll", exact: true}).click();
+  await page.locator(".swade.roll-dialog button[type=submit]").first().click();
   await page.waitForFunction(first => {
     const state = lingerQA.effect.getFlag(lingerQA.id, "lingeringState");
     return state.resolved && state.resultUuid !== first;
   }, first);
   assert.equal(await page.evaluate(() => lingerQA.effect.getFlag(lingerQA.id, "lingeringState").progress), 1);
-  assert.equal(await page.evaluate(() => lingerQA.actor.effects.some(e => e.name === "Failure consequence")), false);
+  assert.equal(await page.evaluate(() => lingerQA.actor.effects.some(effect => effect.origin === lingerQA.source.uuid)), false);
   await page.evaluate(() => lingerQA.combat._onStartTurn(lingerQA.combat.combatants.contents[0], {round: 2, turn: 0}));
   await page.waitForFunction(() => !lingerQA.effect.getFlag(lingerQA.id, "lingeringState").resolved);
   assert.equal(await page.evaluate(() => lingerQA.effect.getFlag(lingerQA.id, "lingeringState").resultUuid), null);

@@ -4,6 +4,8 @@ import {APPLICATION_BEHAVIOURS, APPLICATION_CONDITIONS, APPLICATION_RECIPIENTS} 
 import {mountOutcomeEffect, resolveOutcomeEffect} from "./lingering-config.mjs";
 import {buildRollRequest} from "./requests.mjs";
 import {normalizeFlags} from "./rules.mjs";
+import {mountMacroReference, resolveMacro as resolveApplicationMacro} from "./macro-reference.mjs";
+export {resolveApplicationMacro};
 
 const powers = () => game.modules.get("swade-better-powers")?.api;
 const templates = () => game.modules.get("swade-better-templates")?.api;
@@ -30,39 +32,6 @@ function mountItemField(form, name, accepts, onItem) {
     const item = await resolveApplicationItem(uuid);
     if (!item || !accepts(item)) return ui.notifications.warn("Drop an item configured for this behavior.");
     input.value = item.uuid;
-    await refresh();
-  });
-  input.addEventListener("change", refresh);
-  void refresh();
-}
-
-export async function resolveApplicationMacro(uuid) {
-  if (typeof uuid !== "string" || !uuid.trim()) return null;
-  const macro = await foundry.utils.fromUuid(uuid.trim()).catch(() => null);
-  return macro?.documentName === "Macro" && macro.canExecute ? macro : null;
-}
-
-function mountMacroField(form) {
-  const drop = form.querySelector('[data-behaviour="macro"]');
-  const input = form.elements.macroUuid;
-  const link = drop.querySelector("button");
-  const refresh = async () => {
-    const uuid = input.value;
-    const macro = await resolveApplicationMacro(uuid);
-    if (!drop.isConnected || uuid !== input.value) return;
-    link.hidden = !macro;
-    if (!macro) return;
-    link.querySelector("img").src = macro.img;
-    link.querySelector("span").textContent = macro.name;
-    link.onclick = () => macro.sheet.render({force: true});
-  };
-  drop.addEventListener("dragover", event => event.preventDefault());
-  drop.addEventListener("drop", async event => {
-    event.preventDefault(); event.stopPropagation();
-    const data = foundry.applications.ux.TextEditor.implementation.getDragEventData(event);
-    const macro = data.type === "Macro" ? await resolveApplicationMacro(data.uuid) : null;
-    if (!macro) return ui.notifications.warn(sbsI18n("swade-better-effects.UI.Dropamacroyoucanexecute_2d961bf042"));
-    input.value = macro.uuid;
     await refresh();
   });
   input.addEventListener("change", refresh);
@@ -106,7 +75,7 @@ export async function configureApplication(data, actor, {combat = false, defensi
       fields.behaviour.addEventListener("change", refresh);
       fields.condition.addEventListener("change", refresh);
       mountOutcomeEffect(form, form);
-      mountMacroField(form);
+      mountMacroReference(form.querySelector('[data-behaviour="macro"]'));
       let selected = rule.modifierKey;
       mountItemField(form, "modifierUuid", item => item.type === "power", item => {
         const choices = powers()?.combatModifierOptions?.(item) ?? [];

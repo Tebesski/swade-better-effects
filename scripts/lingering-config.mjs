@@ -2,7 +2,13 @@ import {t as sbsI18n} from "./i18n.mjs";
 import {TEMPLATE} from "./constants.mjs";
 import {isDamageFormula} from "./damage-formulas.mjs";
 import {buildRollRequest} from "./requests.mjs";
-import {outcomeEffects} from "./lingering-effects.mjs";
+import {lingeringBehaviours, outcomeEffects} from "./lingering-effects.mjs";
+import {configureEffectChat} from "./effect-chat.mjs";
+import {mountMacroReference, resolveMacro} from "./macro-reference.mjs";
+
+const text = (key, data) => sbsI18n(`SBE.Lingering.${key}`, data);
+const behaviourName = type => type === "roll" ? sbsI18n("swade-better-effects.UI.Requestroll_b4fbd7b1e0")
+  : text(type === "message" ? "Message" : "Macro");
 
 export async function resolveOutcomeEffect(uuid) {
   if (!uuid) return null;
@@ -103,8 +109,8 @@ function wholeNumber(value, minimum, label) {
   return number;
 }
 
-function readConfig(form) {
-  const enabled = form.elements.enabled.checked;
+function readRollConfig(panel, enabled) {
+  const input = name => panel.querySelector(`[name="${name}"]`);
   const read = (row, minimum) => {
     const field = name => row.querySelector(`[data-field="${name}"]`).value.trim();
     const damage = field("damage");
@@ -119,7 +125,7 @@ function readConfig(form) {
   };
   const outcomes = {};
   const raises = [];
-  for (const row of form.querySelectorAll("[data-outcome]")) {
+  for (const row of panel.querySelectorAll("[data-outcome]")) {
     const kind = row.dataset.outcome;
     const outcome = read(row, kind === "raise" ? 1 : 0);
     if (kind === "raise") raises.push(outcome);
@@ -127,71 +133,175 @@ function readConfig(form) {
   }
   raises.sort((a, b) => a.threshold - b.threshold);
   if (enabled && new Set(raises.map(row => row.threshold)).size !== raises.length) throw new Error(sbsI18n("swade-better-effects.UI.Setadifferentthresholdforeach_ab446cebfc"));
-  const trait = form.elements.trait.value.trim();
-  const tn = form.elements.tn.value;
-  const modifier = Number(form.elements.modifier.value);
-  const tnMode = form.elements.tnMode.value;
-  const opposedTraits = form.elements.opposedTraits.value.trim();
+  const trait = input("trait").value.trim();
+  const tn = input("tn").value;
+  const modifier = Number(input("modifier").value);
+  const tnMode = input("tnMode").value;
+  const opposedTraits = input("opposedTraits").value.trim();
   if (enabled) {
     buildRollRequest({trait, tn: tnMode === "value" ? tn : 4, modifier, allowFormula: true});
     if (tnMode === "opposed" && !opposedTraits.split(",").some(entry => entry.trim())) throw new Error(sbsI18n("swade-better-effects.UI.Chooseatleastoneopposingsource_8309941d31"));
   }
-  return {enabled, timing: form.elements.timing.value, followingTurns: form.elements.followingTurns.checked, trait, tn: tn === "" ? 4 : Number(tn),
+  return {timing: input("timing").value, followingTurns: input("followingTurns").checked, trait, tn: tn === "" ? 4 : Number(tn),
     modifier, tnMode, opposedTraits,
-    required: enabled ? wholeNumber(form.elements.required.value, 1, sbsI18n("swade-better-effects.UI.Successesneeded_8eb23cdb59")) : Number(form.elements.required.value), outcomes, raises};
+    required: enabled ? wholeNumber(input("required").value, 1, sbsI18n("swade-better-effects.UI.Successesneeded_8eb23cdb59")) : Number(input("required").value), outcomes, raises};
 }
 
 export async function configureLingering(data, actor) {
-  const config = lingeringConfig(data);
   const traits = [...Object.entries(CONFIG.SWADE.attributes).map(([key, attribute]) => ({value: key, label: game.i18n.localize(attribute.long)})),
     ...(actor?.items?.filter(item => item.type === "skill").map(item => ({value: item.name, label: item.name})) ?? [])];
-  const view = (key, label, value) => ({key, label, ...value, effects: outcomeEffects(value),
+  const render = (name, data) => foundry.applications.handlebars.renderTemplate(`${TEMPLATE}/lingering-${name}.hbs`, data);
+  const outcome = (key, label, value) => render("outcome", {key, label, ...value, effects: outcomeEffects(value),
     raise: key === "raise", optional: ["critical", "raise"].includes(key)});
-  const rows = [view("fail", "Failure", config.outcomes.fail), view("success", "Success", config.outcomes.success)];
-  if (config.outcomes.critical) rows.unshift(view("critical", sbsI18n("swade-better-effects.UI.CriticalFailure_e551e13767"), config.outcomes.critical));
-  rows.push(...config.raises.map(outcome => view("raise", "Raise", outcome)));
-  const render = foundry.applications.handlebars.renderTemplate;
-  const renderOutcome = row => render(`${TEMPLATE}/lingering-outcome.hbs`, row);
-  const [criticalRow, raiseRow, ...savedRows] = await Promise.all([
-    view("critical", sbsI18n("swade-better-effects.UI.CriticalFailure_e551e13767"), config.outcomes.fail), view("raise", "Raise", {threshold: 1, ...config.outcomes.success}), ...rows
-  ].map(renderOutcome));
-  const content = await render(`${TEMPLATE}/lingering-config.hbs`, {config, opposed: config.tnMode === "opposed", start: config.timing === "start", traits, rows: savedRows});
+  const critical = sbsI18n("swade-better-effects.UI.CriticalFailure_e551e13767");
+  const defaults = lingeringConfig();
+  const [criticalRow, raiseRow] = await Promise.all([outcome("critical", critical, defaults.outcomes.fail),
+    outcome("raise", "Raise", {threshold: 1, ...defaults.outcomes.success})]);
+
+  async function renderBehaviour(behaviour, open) {
+    let roll;
+    if (behaviour.type === "roll") {
+      const config = lingeringConfig(behaviour);
+      const outcomes = [outcome("fail", "Failure", config.outcomes.fail), outcome("success", "Success", config.outcomes.success)];
+      if (config.outcomes.critical) outcomes.unshift(outcome("critical", critical, config.outcomes.critical));
+      outcomes.push(...config.raises.map(value => outcome("raise", "Raise", value)));
+      roll = await render("roll", {config, traits, traitList: `sbe-traits-${behaviour.id}`,
+        opposed: config.tnMode === "opposed", start: config.timing === "start", rows: await Promise.all(outcomes)});
+    }
+    return render("behaviour", {id: behaviour.id, type: behaviour.type, label: behaviourName(behaviour.type), open, roll,
+      repeat: behaviour.round === null, round: behaviour.round ?? 1, end: behaviour.timing === "end",
+      message: behaviour.type === "message", macro: behaviour.type === "macro", macroUuid: behaviour.macroUuid});
+  }
+
+  const saved = lingeringBehaviours(data);
+  const messages = new Map(saved.filter(row => row.type === "message").map(row => [row.id, row.message]));
+  const rows = await Promise.all(saved.map(row => renderBehaviour(row, saved.length === 1)));
+  const content = await render("config", {config: {enabled: !!data?.enabled}, rows});
+
+  function readConfig(form) {
+    const enabled = form.elements.enabled.checked;
+    const behaviours = [...form.querySelectorAll("[data-lingering-id]")].map(panel => {
+      const {lingeringId: id, lingeringType: type} = panel.dataset;
+      const repeated = type === "roll" && panel.querySelector("[data-lingering-frequency]").value === "turn";
+      const rawRound = panel.querySelector("[data-lingering-round]").value;
+      const round = repeated ? null : enabled ? wholeNumber(rawRound, 1, text("Round")) : Math.max(1, Number(rawRound) || 1);
+      const timing = panel.querySelector("[data-lingering-timing]").value;
+      const row = {id, type, round, timing};
+      if (type === "message") {
+        row.message = messages.get(id);
+        if (enabled && !row.message) throw new Error(text("ConfigureMessage"));
+      } else if (type === "macro") {
+        row.macroUuid = panel.querySelector('[name="macroUuid"]').value.trim();
+        if (enabled && !row.macroUuid) throw new Error(text("MacroUnavailable"));
+      } else {
+        const request = readRollConfig(panel, enabled);
+        Object.assign(row, request, {timing: repeated ? request.timing : timing, followingTurns: repeated && request.followingTurns});
+      }
+      return row;
+    });
+    if (enabled && !behaviours.length) throw new Error(text("NoBehaviours"));
+    return {enabled, behaviours};
+  }
+
+  function mountBehaviour(panel, fieldset) {
+    const id = panel.dataset.lingeringId;
+    const label = behaviourName(panel.dataset.lingeringType);
+    const frequency = panel.querySelector("[data-lingering-frequency]");
+    const round = panel.querySelector("[data-lingering-round]");
+    const timing = panel.querySelector("[data-lingering-timing]");
+    const refresh = () => {
+      const repeated = frequency?.value === "turn";
+      for (const field of panel.querySelectorAll("[data-lingering-fixed]")) field.hidden = repeated;
+      const turn = panel.querySelector("[data-lingering-repeated]");
+      if (turn) turn.hidden = !repeated;
+      const when = repeated ? text("EveryTurn") : Number(round.value) === 1 && timing.value === "start" ? text("Immediate")
+        : text("RoundSummary", {round: round.value, timing: text(timing.value === "start" ? "RoundStart" : "RoundEnd")});
+      panel.querySelector("summary").textContent = `${label} · ${when}`;
+    };
+    frequency?.addEventListener("change", refresh);
+    round.addEventListener("input", refresh);
+    timing.addEventListener("change", refresh);
+    refresh();
+
+    panel.querySelector("[data-remove-lingering]").addEventListener("click", () => { messages.delete(id); panel.remove(); });
+    panel.querySelector("[data-lingering-message]")?.addEventListener("click", async () => {
+      const message = await configureEffectChat(messages.get(id), {scheduled: true});
+      if (message && panel.isConnected) messages.set(id, message);
+    });
+    const macro = panel.querySelector("[data-lingering-macro]");
+    if (macro) mountMacroReference(macro);
+    if (!frequency) return;
+
+    const tnMode = panel.querySelector('[name="tnMode"]');
+    const updateTN = () => {
+      const opposed = tnMode.value === "opposed";
+      panel.querySelector("[data-tn-value]").hidden = opposed;
+      panel.querySelector("[data-tn-opposed]").hidden = !opposed;
+    };
+    tnMode.addEventListener("change", updateTN);
+    updateTN();
+    for (const button of panel.querySelectorAll("[data-pick-lingering]")) {
+      button.addEventListener("click", () => {
+        const api = game.modules.get("swade-better-setting")?.api;
+        if (!api?.openTraitPicker) return ui.notifications.warn(sbsI18n("swade-better-effects.UI.BetterSettingstraitpickeris_8e7ee21eec"));
+        api.openTraitPicker((value, entry) => {
+          if (!panel.isConnected) return;
+          const name = entry.kind === "attribute" ? game.i18n.localize(CONFIG.SWADE.attributes[value].long) : value;
+          const input = panel.querySelector(`[name="${button.dataset.pickLingering}"]`);
+          input.value = button.dataset.pickLingering === "trait" ? name
+            : [...new Set([...input.value.split(",").map(value => value.trim()).filter(Boolean), name])].join(", ");
+        }, {classes: ["sbe-app"]});
+      });
+    }
+    const outcomes = panel.querySelector(".sbe-lingering-outcomes");
+    const criticalButton = panel.querySelector('[data-add-outcome="critical"]');
+    const refreshCritical = () => { criticalButton.hidden = !!outcomes.querySelector('[data-outcome="critical"]'); };
+    const labelRaise = input => { input.closest("details").querySelector("summary").textContent =
+      sbsI18n("swade-better-effects.UI.Raiseatleast_360c4924a8", {p0: input.value}); };
+    for (const row of outcomes.querySelectorAll("[data-outcome]")) mountOutcomeEffects(row, fieldset);
+    outcomes.addEventListener("input", event => { if (event.target.dataset.field === "threshold") labelRaise(event.target); });
+    panel.addEventListener("click", event => {
+      const kind = event.target.closest("[data-add-outcome]")?.dataset.addOutcome;
+      if (kind) {
+        const row = foundry.utils.parseHTML(kind === "raise" ? raiseRow : criticalRow);
+        row.open = true;
+        outcomes.append(row);
+        if (kind === "raise") {
+          const input = row.querySelector('[data-field="threshold"]');
+          const used = [...outcomes.querySelectorAll('[data-field="threshold"]')].filter(field => field !== input);
+          input.value = Math.max(0, ...used.map(field => Number(field.value))) + 1;
+          labelRaise(input);
+        }
+        mountOutcomeEffects(row, fieldset);
+      }
+      event.target.closest("[data-remove-outcome]")?.closest("[data-outcome]").remove();
+      refreshCritical();
+    });
+    refreshCritical();
+  }
+
   return foundry.applications.api.DialogV2.prompt({
-    window: {title: sbsI18n("swade-better-effects.UI.LingeringEffect_366f9570e8")}, classes: ["sbe-app", "sbe-lingering-dialog"], position: {width: 510}, content, rejectClose: false,
+    window: {title: sbsI18n("swade-better-effects.UI.LingeringEffect_366f9570e8")}, classes: ["sbe-app", "sbe-lingering-dialog"],
+    position: {width: 570}, content, rejectClose: false,
     render: (_event, app) => {
       const form = app.element.querySelector("form");
       const fieldset = form.querySelector(".sbe-lingering-options");
-      const rows = form.querySelector(".sbe-lingering-outcomes");
-      const criticalButton = form.querySelector("[data-add-outcome='critical']");
-      const updateTN = () => {
-        const opposed = form.elements.tnMode.value === "opposed";
-        form.querySelector("[data-tn-value]").hidden = opposed;
-        form.querySelector("[data-tn-opposed]").hidden = !opposed;
-      };
-      form.elements.tnMode.addEventListener("change", updateTN);
-      updateTN();
-      for (const button of form.querySelectorAll("[data-pick-lingering]")) {
-        button.addEventListener("click", () => {
-          const api = game.modules.get("swade-better-setting")?.api;
-          if (!api?.openTraitPicker) return ui.notifications.warn(sbsI18n("swade-better-effects.UI.BetterSettingstraitpickeris_8e7ee21eec"));
-          api.openTraitPicker((value, entry) => {
-            if (!form.isConnected) return;
-            const name = entry.kind === "attribute" ? game.i18n.localize(CONFIG.SWADE.attributes[value].long) : value;
-            const input = form.elements[button.dataset.pickLingering];
-            input.value = button.dataset.pickLingering === "trait" ? name
-              : [...new Set([...input.value.split(",").map(value => value.trim()).filter(Boolean), name])].join(", ");
-          }, {classes: ["sbe-app"]});
-        });
-      }
-      for (const row of rows.querySelectorAll("[data-outcome]")) mountOutcomeEffects(row, fieldset);
-      const refresh = () => { criticalButton.hidden = !!rows.querySelector("[data-outcome='critical']"); };
+      const list = fieldset.querySelector(".sbe-lingering-behaviours");
       const toggle = () => {
         const disabled = !form.elements.enabled.checked;
-        fieldset.disabled = disabled;
-        fieldset.inert = disabled;
+        fieldset.disabled = fieldset.inert = disabled;
         fieldset.setAttribute("aria-disabled", String(disabled));
       };
       form.elements.enabled.addEventListener("change", toggle);
+      for (const panel of list.children) mountBehaviour(panel, fieldset);
+      fieldset.querySelector("[data-add-lingering]").addEventListener("click", async () => {
+        const type = form.elements.behaviourType.value;
+        const panel = foundry.utils.parseHTML(await renderBehaviour({id: `b${foundry.utils.randomID()}`, type, round: 1, timing: "start"}, true));
+        if (!list.isConnected || fieldset.disabled) return;
+        list.append(panel);
+        mountBehaviour(panel, fieldset);
+        panel.scrollIntoView({block: "nearest"});
+      });
       const validate = event => {
         try { readConfig(form); }
         catch (error) {
@@ -202,30 +312,14 @@ export async function configureLingering(data, actor) {
       };
       form.addEventListener("submit", validate, {capture: true});
       form.querySelector("button[type='submit']").addEventListener("click", validate, {capture: true});
-      rows.addEventListener("input", event => {
-        if (event.target.dataset.field === "threshold") {
-          event.target.closest("details").querySelector("summary").textContent = sbsI18n("swade-better-effects.UI.Raiseatleast_360c4924a8", {p0: (event.target.value)});
-        }
-      });
-      fieldset.addEventListener("click", event => {
-        const kind = event.target.closest("[data-add-outcome]")?.dataset.addOutcome;
-        if (kind) {
-          const row = foundry.utils.parseHTML(kind === "raise" ? raiseRow : criticalRow);
-          row.open = true;
-          if (kind === "raise") {
-            const used = [...rows.querySelectorAll('[data-field="threshold"]')].map(input => Number(input.value));
-            const threshold = Math.max(0, ...used) + 1;
-            row.querySelector('[data-field="threshold"]').value = threshold;
-            row.querySelector("summary").textContent = sbsI18n("swade-better-effects.UI.Raiseatleast_360c4924a8", {p0: (threshold)});
-          }
-          rows.append(row);
-          mountOutcomeEffects(row, fieldset);
-        }
-        event.target.closest("[data-remove-outcome]")?.closest("[data-outcome]").remove();
-        refresh();
-      });
-      toggle(); refresh();
+      toggle();
     },
-    ok: {label: sbsI18n("swade-better-effects.UI.Save_1509f561f2"), callback: (_event, button) => readConfig(button.form)}
+    ok: {label: sbsI18n("swade-better-effects.UI.Save_1509f561f2"), callback: async (_event, button) => {
+      const config = readConfig(button.form);
+      if (config.enabled) for (const row of config.behaviours) {
+        if (row.type === "macro" && !await resolveMacro(row.macroUuid)) throw new Error(text("MacroUnavailable"));
+      }
+      return config;
+    }}
   });
 }

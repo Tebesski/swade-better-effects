@@ -13,6 +13,7 @@ import {cleanRollNote} from "./roll-notes.mjs";
 import {isDamageFormula} from "./damage-formulas.mjs";
 import {grantEquipOptions, isItemEffect, readItemGrant, resolveGrantItem} from "./item-effects.mjs";
 import {configureLingering} from "./lingering-config.mjs";
+import {LINGERING_APPLIED_TURN, LINGERING_REQUESTS, LINGERING_SCHEDULE, LINGERING_STATE} from "./lingering-effects.mjs";
 import {configureRestriction} from "./restriction-config.mjs";
 import {validateRestriction} from "./restriction-data.mjs";
 import {configureApplication, validateApplication} from "./application-config.mjs";
@@ -864,6 +865,7 @@ export function initializeWizard() {
           ? defensePredicate(this.rows[index].defenseFlags, this.rows[index].predicate) : this.rows[index].predicate,
         ...(this.rows[index].customName?.trim() ? {customName: this.rows[index].customName.trim()} : {})}));
       const flags = {...this.draft.flags, [MODULE_ID]: {...this.draft.flags?.[MODULE_ID], nameFlag: normalizeFlag(this.draft.name), conditions}};
+      for (const key of [LINGERING_APPLIED_TURN, LINGERING_REQUESTS, LINGERING_SCHEDULE, LINGERING_STATE]) delete flags[MODULE_ID][key];
       if (this.effect?.flags[MODULE_ID]?.level !== undefined) {
         flags[MODULE_ID].level = effectLevel({flags: {[MODULE_ID]: {...flags[MODULE_ID], level: this.effect.flags[MODULE_ID].level}}});
       }
