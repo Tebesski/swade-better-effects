@@ -6,8 +6,8 @@
   <datalist id="{{id}}-traits">{{#each attributes}}<option value="{{name}}"></option>{{/each}}<option value="Untrained"></option><option value="{{untrained}}"></option></datalist>
   <div class="form-group"><label for="{{id}}-tn">{{localize "swade-better-effects.UI.TN_57adf80633"}}</label><div class="form-fields"><input id="{{id}}-tn" {{#if configuring}}type="text" placeholder="{{localize "swade-better-effects.UI.4orspirit2_221d542beb"}}"{{else}}type="number" step="any"{{/if}} name="tn" value="{{values.tn}}" required>{{#if hasTargetNumberPreview}}<output class="sbe-request-tn-preview" hidden></output>{{/if}}</div></div>
   <div class="form-group">
-    <label for="{{id}}-penalty">{{localize "swade-better-effects.UI.Penalty_241c754092"}}</label>
-    <div class="form-fields"><input id="{{id}}-penalty" type="number" step="1" name="penalty" value="{{values.penalty}}" placeholder="0"></div>
+    <label for="{{id}}-modifier">{{localize "swade-better-effects.UI.Modifier_42e37604b6"}}</label>
+    <div class="form-fields"><input id="{{id}}-modifier" type="text" pattern="[+\-]?[0-9]+" name="modifier" value="{{values.modifier}}" placeholder="0"></div>
   </div>
   <div class="form-group"><label for="{{id}}-flags">{{localize "swade-better-effects.UI.Flags_f38d9950af"}}</label><div class="form-fields"><input id="{{id}}-flags" type="text" name="flags" value="{{values.flags}}" placeholder="{{localize "swade-better-effects.UI.firegrapple_9d0d22e4a2"}}" autocomplete="off"></div></div>
   {{#if players}}<fieldset class="sbe-request-recipients"><legend>{{localize "swade-better-effects.UI.Players_84e12ac655"}}</legend>{{#each players}}<label><input type="checkbox" name="recipient" value="{{id}}" {{#if selected}}checked{{/if}}> <span>{{name}}</span></label>{{/each}}</fieldset>{{/if}}

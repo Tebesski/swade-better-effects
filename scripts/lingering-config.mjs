@@ -5,9 +5,12 @@ import {buildRollRequest} from "./requests.mjs";
 import {lingeringBehaviours, outcomeEffects} from "./lingering-effects.mjs";
 import {configureEffectChat} from "./effect-chat.mjs";
 import {mountMacroReference, resolveMacro} from "./macro-reference.mjs";
+import {powerPoolFields, readPoolFields} from "./power-points-fields.mjs";
+import {restoreFormula} from "./power-points-data.mjs";
 
 const text = (key, data) => sbsI18n(`SBE.Lingering.${key}`, data);
 const behaviourName = type => type === "roll" ? sbsI18n("swade-better-effects.UI.Requestroll_b4fbd7b1e0")
+  : type === "restore-power-points" ? sbsI18n("SBE.PowerPoints.Restore")
   : text(type === "message" ? "Message" : "Macro");
 
 export async function resolveOutcomeEffect(uuid) {
@@ -148,19 +151,17 @@ function readRollConfig(panel, enabled) {
 }
 
 export async function configureLingering(data, actor) {
-  const traits = [...Object.entries(CONFIG.SWADE.attributes).map(([key, attribute]) => ({value: key, label: game.i18n.localize(attribute.long)})),
-    ...(actor?.items?.filter(item => item.type === "skill").map(item => ({value: item.name, label: item.name})) ?? [])];
   const render = (name, data) => foundry.applications.handlebars.renderTemplate(`${TEMPLATE}/lingering-${name}.hbs`, data);
   const outcome = (key, label, value) => render("outcome", {key, label, ...value, effects: outcomeEffects(value),
     raise: key === "raise", optional: ["critical", "raise"].includes(key)});
   const critical = sbsI18n("swade-better-effects.UI.CriticalFailure_e551e13767");
-  const defaults = lingeringConfig();
-  const [criticalRow, raiseRow] = await Promise.all([outcome("critical", critical, defaults.outcomes.fail),
-    outcome("raise", "Raise", {threshold: 1, ...defaults.outcomes.success})]);
+  let traits, criticalTemplate, raiseTemplate;
 
   async function renderBehaviour(behaviour, open) {
     let roll;
     if (behaviour.type === "roll") {
+      traits ??= [...Object.entries(CONFIG.SWADE.attributes).map(([key, attribute]) => ({value: key, label: game.i18n.localize(attribute.long)})),
+        ...(actor?.items?.filter(item => item.type === "skill").map(item => ({value: item.name, label: item.name})) ?? [])];
       const config = lingeringConfig(behaviour);
       const outcomes = [outcome("fail", "Failure", config.outcomes.fail), outcome("success", "Success", config.outcomes.success)];
       if (config.outcomes.critical) outcomes.unshift(outcome("critical", critical, config.outcomes.critical));
@@ -170,10 +171,12 @@ export async function configureLingering(data, actor) {
     }
     return render("behaviour", {id: behaviour.id, type: behaviour.type, label: behaviourName(behaviour.type), open, roll,
       repeat: behaviour.round === null, round: behaviour.round ?? 1, end: behaviour.timing === "end",
-      message: behaviour.type === "message", macro: behaviour.type === "macro", macroUuid: behaviour.macroUuid});
+      message: behaviour.type === "message", macro: behaviour.type === "macro", macroUuid: behaviour.macroUuid,
+      restore: behaviour.type === "restore-power-points", formula: behaviour.formula ?? ""});
   }
 
   const saved = lingeringBehaviours(data);
+  const restorations = new Map(saved.filter(row => row.type === "restore-power-points").map(row => [row.id, row]));
   const messages = new Map(saved.filter(row => row.type === "message").map(row => [row.id, row.message]));
   const rows = await Promise.all(saved.map(row => renderBehaviour(row, saved.length === 1)));
   const content = await render("config", {config: {enabled: !!data?.enabled}, rows});
@@ -193,6 +196,10 @@ export async function configureLingering(data, actor) {
       } else if (type === "macro") {
         row.macroUuid = panel.querySelector('[name="macroUuid"]').value.trim();
         if (enabled && !row.macroUuid) throw new Error(text("MacroUnavailable"));
+      } else if (type === "restore-power-points") {
+        row.formula = panel.querySelector("[data-restore-formula]").value.trim();
+        if (enabled && (!row.formula || !isDamageFormula(restoreFormula(row.formula)))) throw new Error(sbsI18n("SBE.PowerPoints.InvalidFormula"));
+        Object.assign(row, readPoolFields(panel));
       } else {
         const request = readRollConfig(panel, enabled);
         Object.assign(row, request, {timing: repeated ? request.timing : timing, followingTurns: repeated && request.followingTurns});
@@ -230,6 +237,7 @@ export async function configureLingering(data, actor) {
     });
     const macro = panel.querySelector("[data-lingering-macro]");
     if (macro) mountMacroReference(macro);
+    panel.querySelector("[data-restore-pools]")?.append(powerPoolFields(restorations.get(id)));
     if (!frequency) return;
 
     const tnMode = panel.querySelector('[name="tnMode"]');
@@ -260,10 +268,15 @@ export async function configureLingering(data, actor) {
       sbsI18n("swade-better-effects.UI.Raiseatleast_360c4924a8", {p0: input.value}); };
     for (const row of outcomes.querySelectorAll("[data-outcome]")) mountOutcomeEffects(row, fieldset);
     outcomes.addEventListener("input", event => { if (event.target.dataset.field === "threshold") labelRaise(event.target); });
-    panel.addEventListener("click", event => {
+    panel.addEventListener("click", async event => {
       const kind = event.target.closest("[data-add-outcome]")?.dataset.addOutcome;
       if (kind) {
-        const row = foundry.utils.parseHTML(kind === "raise" ? raiseRow : criticalRow);
+        const template = kind === "raise"
+          ? (raiseTemplate ??= outcome("raise", "Raise", {threshold: 1, ...lingeringConfig().outcomes.success}))
+          : (criticalTemplate ??= outcome("critical", critical, lingeringConfig().outcomes.fail));
+        const html = await template;
+        if (!panel.isConnected || fieldset.disabled || (kind === "critical" && criticalButton.hidden)) return;
+        const row = foundry.utils.parseHTML(html);
         row.open = true;
         outcomes.append(row);
         if (kind === "raise") {

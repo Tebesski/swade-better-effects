@@ -8,6 +8,7 @@ const documentFor = message => packForHistory()?.get(message.id);
 const keyFor = result => encodeURIComponent(result).replaceAll(".", "%2E");
 let opening;
 const pending = new Map();
+const reads = new Map();
 
 async function createPack() {
   const pack = await foundry.documents.collections.CompendiumCollection.createCompendium({
@@ -26,10 +27,19 @@ async function openPack() {
   return pack;
 }
 
+function loadDocument(pack, id) {
+  if (!pack?.index.has(id)) return;
+  const document = pack.get(id);
+  if (document) return document;
+  const pending = reads.get(id);
+  if (pending) return pending;
+  const task = pack.getDocument(id).finally(() => reads.delete(id));
+  reads.set(id, task);
+  return task;
+}
+
 export async function loadDamageHistory(message) {
-  if (!game.user.isGM) return;
-  const pack = packForHistory();
-  if (pack?.index.has(message.id) && !documentFor(message)) await pack.getDocument(message.id);
+  if (game.user.isGM) await loadDocument(packForHistory(), message.id);
 }
 
 export function readDamageHistory(message, token, result) {
@@ -55,7 +65,7 @@ export async function recordDamageHistory(message, token, result, flags, undo) {
   const task = (pending.get(message.id) ?? Promise.resolve()).catch(() => {}).then(async () => {
     const pack = await openPack();
     if (!game.messages.has(message.id)) return;
-    const document = pack.index.has(message.id) ? await pack.getDocument(message.id) : undefined;
+    const document = await loadDocument(pack, message.id);
     const record = {flags, sources, target: {id: token.id, uuid: token.uuid, name: token.name}};
     const path = `flags.${MODULE_ID}.${storeKey}.${token.id}`;
     if (document) {
@@ -66,7 +76,7 @@ export async function recordDamageHistory(message, token, result, flags, undo) {
         flags: {[MODULE_ID]: {[storeKey]: {[token.id]: {latest: key, results: {[key]: record}}}}}};
       try { await CONFIG.JournalEntry.documentClass.create(data, {pack: pack.collection, keepId: true}); }
       catch (error) {
-        const concurrent = pack.index.has(message.id) && await pack.getDocument(message.id);
+        const concurrent = await loadDocument(pack, message.id);
         if (!concurrent) throw error;
         await concurrent.update({[`${path}.latest`]: key, [`${path}.results.${key}`]: record});
       }

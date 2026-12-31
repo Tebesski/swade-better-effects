@@ -1,19 +1,26 @@
 import {normalizeFlags} from "./rules.mjs";
 
-const outcomeFlag = flag => /^(?:success|fail|critical-failure|raise-\d+)$/.test(flag);
+export const isOutcomeFlag = flag => /^(?:success|fail|critical-failure|raise-\d+)$/.test(flag);
 
-export function outcomeFlags({total, targetNumber = 4, criticalFailure = false}) {
-  if (!Number.isFinite(total) || !Number.isFinite(targetNumber)) return [];
+export function outcomeFlags({total, targetNumber = 4, hit, raises, criticalFailure = false}) {
+  if (hit === undefined && (!Number.isFinite(total) || !Number.isFinite(targetNumber))) return [];
   if (criticalFailure) return ["critical-failure", "fail"];
-  if (total < targetNumber) return ["fail"];
-  const raises = Math.floor((total - targetNumber) / 4);
-  return raises > 0 ? [`raise-${raises}`, "success"] : ["success"];
+  if (!(hit ?? (total >= targetNumber))) return ["fail"];
+  const count = raises ?? Math.floor((total - targetNumber) / 4);
+  return count > 0 ? [`raise-${count}`] : ["success"];
+}
+
+export function withoutRollOutcome(context) {
+  if (!context.roll?.some(isOutcomeFlag) && !context.grantedRollFlags?.some(isOutcomeFlag)) return context;
+  return {...context, roll: context.roll?.filter(flag => !isOutcomeFlag(flag)),
+    grantedRollFlags: context.grantedRollFlags?.filter(flag => !isOutcomeFlag(flag))};
 }
 
 export function withRollOutcome(context, result) {
   const flags = outcomeFlags(result);
   if (!flags.length) return context;
-  return {...context, roll: normalizeFlags([...(context.roll ?? []).filter(flag => !outcomeFlag(flag)), ...flags])};
+  const base = withoutRollOutcome(context);
+  return {...base, roll: normalizeFlags([...(base.roll ?? []), ...flags])};
 }
 
 export function criticalFailure(roll) {
@@ -24,4 +31,11 @@ export function criticalFailure(roll) {
   if (!dice.length) return false;
   const wild = dice.find(die => die.constructor?.name === "WildDie" || die.denomination === "w" || die.options?.flavor === "Wild Die");
   return dice.filter(die => die.total === 1).length > dice.length / 2 && (!wild || wild.total === 1);
+}
+
+export function messageCriticalFailure(message, roll) {
+  // Native TraitRolls use SWADE's confirmation rules. Generic Tools rolls
+  // have no native critical-failure flag and need the dice-based check.
+  if (roll?.isValidTraitRoll && typeof message.isCritfail === "boolean") return message.isCritfail;
+  return message.isCritfail === true || criticalFailure(roll);
 }

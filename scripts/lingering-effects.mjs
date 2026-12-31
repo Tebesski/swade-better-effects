@@ -12,7 +12,7 @@ export function lingeringBehaviours(config) {
     const ids = new Set();
     return config.behaviours.filter(row => {
       if (!row || !/^(?:legacy|b[a-zA-Z0-9]{16})$/.test(row.id) || ids.has(row.id)
-        || !["roll", "message", "macro"].includes(row.type)) return false;
+        || !["roll", "message", "macro", "restore-power-points"].includes(row.type)) return false;
       if (row.round !== null || row.type !== "roll") {
         if (!Number.isSafeInteger(row.round) || row.round < 1 || !["start", "end"].includes(row.timing)) return false;
       }

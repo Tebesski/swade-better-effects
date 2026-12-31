@@ -5,7 +5,8 @@ import {MODULE_ID} from "./constants.mjs";
 import {actorWithDefense, prepareDamage, resolveMessageDamage} from "./damage.mjs";
 import {hasDamageApplications, setToolsApplicationAttackHit} from "./applications.mjs";
 import {wrapMethod} from "./effects.mjs";
-import {damageAP, isDamageMessage, isTraitMessage, makeContext, messageContext, setRollContext, traitAdjustment} from "./roll-context.mjs";
+import {damageAP, isDamageMessage, isTraitMessage, makeContext, messageBaseContext, messageContext, setRollContext, traitAdjustment} from "./roll-context.mjs";
+import {withoutRollOutcome} from "./roll-outcomes.mjs";
 import {isFlagSuppressed, isModifierSuppressed} from "./default-flags.mjs";
 import {rollRestricted} from "./restrictions.mjs";
 import {moduleScriptBase} from "./module-imports.mjs";
@@ -120,7 +121,7 @@ export async function initializeSwadeTools() {
     });
     wrapMethod(RollControl.prototype, "attackTarget", function (original, target, total, ...args) {
       if (!target?.actor) return original(target, total, ...args);
-      const context = structuredClone(messageContext(this.chat));
+      const context = structuredClone(withoutRollOutcome(messageBaseContext(this.chat)));
       if (context.roll.includes("melee") && gb.setting("gangUp")) {
         context.roll = context.roll.filter(flag => flag !== "gang-up");
         const source = this.getActor(true);
@@ -149,6 +150,7 @@ export async function initializeSwadeTools() {
       const tools = message.flags["swade-tools"];
       if (tools?.rolltype !== "skill" || !tools.itemroll || token.parent !== canvas.scene || !token.object) return;
       const control = new RollControl(message, null, message.author);
+      if (!control.getItemOwner()?.items.get(tools.itemroll)) return;
       control.gmmod = Number(tools.gmmod) || 0;
       const results = Number(tools.userof) > 1 ? control.roll.terms[0]?.results?.map(entry => entry.result) : [control.roll.total];
       if (!results?.length) return;
@@ -162,7 +164,15 @@ export async function initializeSwadeTools() {
       // Non-damaging base powers are intentionally skipped by the HUD's Tools guard.
       if (!output) return;
       const hits = toolsDamageHits(shots);
-      return {hit: hits.length > 0, raise: hits.some(hit => hit.raise), shots: hits};
+      const targetNumber = message.flags["swade-hud"]?.nativeAttack?.targets?.[token.id]?.targetNumber;
+      const raises = hits.reduce((maximum, hit) => {
+        if (!hit.raise) return maximum;
+        const total = control.targetPrint.find(entry => entry.rof === hit.shot + 1)?.total;
+        // Legacy Tools only exposes hit/raise when there is no recorded HUD TN.
+        const count = Number.isFinite(targetNumber) && Number.isFinite(total) ? Math.floor((total - targetNumber) / 4) : 1;
+        return Math.max(maximum, 1, count);
+      }, 0);
+      return {hit: hits.length > 0, raise: raises > 0, shots: hits, raises};
     });
     wrapMethod(RollControl.prototype, "findTargets", async function (original, ...args) {
       const result = await original(...args);

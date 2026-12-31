@@ -22,20 +22,21 @@ function restoreFlag(update, path, key, before, after) {
   if (before !== after) update[`${path}.${key}`] = before ?? new foundry.data.operators.ForcedDeletion();
 }
 
-export function damageState(actor, applicationId) {
+export function damageState(actor, applicationId, {includeSources = true} = {}) {
   const statuses = ["shaken", "incapacitated", "prone", "bleeding-out", CONFIG.specialStatusEffects.DEFEATED];
   const effects = new Map();
-  const sources = new Map();
+  const sources = includeSources ? new Map() : undefined;
   for (const effect of actor.effects) {
     if (fromApplication(effect, applicationId)) continue;
     if (effect.flags?.[MODULE_ID]?.[REGENERATION_SUPPRESSED] || statuses.some(status => effect.statuses.has(status))) {
       effects.set(effect.id, statusState(effect));
-      sources.set(effect.id, effect.toObject?.() ?? structuredClone(effect._source));
+      sources?.set(effect.id, effect.toObject?.() ?? structuredClone(effect._source));
     }
   }
   const combatants = new Map();
   for (const combat of game.combats ?? []) {
     for (const entry of combat.combatants) {
+      if (actor.id && entry.actorId && entry.actorId !== actor.id) continue;
       if (entry.actor?.uuid === actor.uuid) combatants.set(entry.uuid, combatantState(entry));
     }
   }
@@ -43,7 +44,7 @@ export function damageState(actor, applicationId) {
 }
 
 export function damageChange(actor, before, applicationId) {
-  const after = damageState(actor, applicationId);
+  const after = damageState(actor, applicationId, {includeSources: false});
   const changed = (previous, current) => [...current].flatMap(([id, state]) => {
     const prior = previous.get(id) ?? null;
     return sameState(prior, state) ? [] : [{id, before: prior, after: state}];

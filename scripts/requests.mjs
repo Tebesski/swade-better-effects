@@ -41,7 +41,7 @@ export function configureRollRequest(values, onSave, {previewTargetNumber} = {})
   const app = new RollRequestComposer();
   app.onSave = onSave;
   app.previewTargetNumber = previewTargetNumber;
-  app.values = {...app.values, ...values};
+  app.values = {...app.values, ...values, modifier: Number(values.modifier ?? 0) - Math.abs(Number(values.penalty ?? 0)) || ""};
   app.selected = {kind: values.kind, name: values.trait, attribute: values.attribute};
   return app.render({force: true});
 }
@@ -108,16 +108,18 @@ class RollRequestComposer extends foundry.applications.api.HandlebarsApplication
     if (!validateRequest(request)) return;
     this.templateId = entry.id;
     this.selected = {kind: request.kind, name: request.name, attribute: request.attribute};
-    this.values = {name: entry.name, trait: request.name, tn: request.targetNumber, penalty: request.penalty, description: request.description, flags: request.flags.join(", "), recipients: request.recipients ?? []};
+    this.values = {name: entry.name, trait: request.name, tn: request.targetNumber, modifier: (request.modifier ?? 0) + (request.penalty ?? 0) || "", description: request.description, flags: request.flags.join(", "), recipients: request.recipients ?? []};
     if (render) this.render();
   }
   read(data = new foundry.applications.ux.FormDataExtended(this.element).object) {
     if (!game.user.isGM) throw new Error(sbsI18n("swade-better-effects.UI.OnlyaGMorAssistantGM_e48a37e44f"));
     const selected = this.selected && traitName(this.selected.name) === traitName(data.trait) ? this.selected : {};
-    const request = traitRequest({...selected, trait: data.trait, tn: data.tn, penalty: data.penalty, flags: data.flags, description: data.description}, attributes(), [game.i18n.localize("SWADE.Unskilled")]);
+    const modifier = Number(data.modifier ?? 0);
+    if (!Number.isSafeInteger(modifier)) throw new Error(sbsI18n("swade-better-effects.UI.ModifierWholeNumber"));
+    const request = traitRequest({...selected, trait: data.trait, tn: data.tn, modifier, flags: data.flags, description: data.description}, attributes(), [game.i18n.localize("SWADE.Unskilled")]);
     request.recipients = [...this.element.querySelectorAll('input[name="recipient"]:checked')].map(input => input.value).filter(id => game.users.get(id) && !game.users.get(id).isGM);
     rememberFlags(request.flags);
-    this.values = {name: String(data.name ?? "").trim(), trait: data.trait, tn: request.targetNumber, penalty: request.penalty, description: request.description, flags: request.flags.join(", "), recipients: request.recipients};
+    this.values = {name: String(data.name ?? "").trim(), trait: data.trait, tn: request.targetNumber, modifier: (request.modifier ?? 0) + (request.penalty ?? 0) || "", description: request.description, flags: request.flags.join(", "), recipients: request.recipients};
     return request;
   }
   async saveTemplate() {
@@ -130,7 +132,7 @@ class RollRequestComposer extends foundry.applications.api.HandlebarsApplication
     if (this.onSave) {
       const request = this.read({...data, tn: 4});
       await this.onSave({trait: request.name, kind: request.kind, attribute: request.attribute ?? "", flags: request.flags.join(", "),
-        tn: data.tn === "" ? 4 : data.tn, penalty: request.penalty ?? 0, description: request.description ?? "", recipients: request.recipients, name: this.values.name});
+        tn: data.tn === "" ? 4 : data.tn, modifier: request.modifier ?? 0, description: request.description ?? "", recipients: request.recipients, name: this.values.name});
       await this.close();
       return;
     }
@@ -280,8 +282,8 @@ export function performRequestedTrait(message, request, actor, token, lingering 
     options.effectFlags = lingeringRollFlags(options.effectFlags, !!opposition);
     options.sbeRequest.flags = [...options.effectFlags];
   }
-  options.additionalMods = request.penalty ? [{label: sbsI18n("swade-better-effects.UI.RequestPenalty_88c60c6efc"), value: request.penalty}] : [];
-  if (request.modifier) options.additionalMods.push({label: sbsI18n("swade-better-effects.UI.LingeringModifier_dc603088e0"), value: request.modifier});
+  const modifier = (request.modifier ?? 0) + (request.penalty ?? 0);
+  options.additionalMods = modifier ? [{label: sbsI18n(lingering ? "swade-better-effects.UI.LingeringModifier_dc603088e0" : "swade-better-effects.UI.RequestModifier"), value: modifier}] : [];
   if (request.kind === "formula") {
     if (!isDamageFormula(request.formula)) throw new Error(sbsI18n("swade-better-effects.UI.Thisrequesthasaninvalidformula_8c4d368cda"));
     const roll = new CONFIG.Dice.TraitRoll(request.formula, actor.getRollData());

@@ -45,6 +45,7 @@ import {registerDamageHistory} from "./damage-history.mjs";
 import {regenerationRules, regenerationStatus, registerRegeneration} from "./regeneration.mjs";
 import {configureRegeneration} from "./regeneration-config.mjs";
 import {defensePredicate} from "./defense-flags.mjs";
+import {registerPowerPoints} from "./power-points.mjs";
 
 class EffectTemplateData extends foundry.abstract.TypeDataModel {
   static defineSchema() { return {description: new foundry.data.fields.HTMLField()}; }
@@ -83,6 +84,7 @@ Hooks.once("init", () => {
   registerCounterEffects();
   registerDamageHistory();
   registerRegeneration();
+  registerPowerPoints();
   registerTileLights();
   registerSenseVision();
   registerApplications();

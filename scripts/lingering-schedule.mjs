@@ -3,6 +3,7 @@ import {t} from "./i18n.mjs";
 import {postEffectChat} from "./effect-chat.mjs";
 import {wrapMethod} from "./effects.mjs";
 import {resolveMacro} from "./macro-reference.mjs";
+import {restorePowerPoints} from "./power-points.mjs";
 import {LINGERING_APPLIED_TURN, LINGERING_SCHEDULE, hasLingeringSchedule, lingeringBehaviours, lingeringCombatRound, scheduledLingeringRows} from "./lingering-effects.mjs";
 
 const macroQuery = `${MODULE_ID}.lingeringMacro`;
@@ -10,6 +11,10 @@ const none = {fired: {}};
 const text = (key, data) => t(`SBE.Lingering.${key}`, data);
 const resolve = uuid => uuid ? foundry.utils.fromUuidSync(uuid) : null;
 const configFor = effect => effect.getFlag(MODULE_ID, "lingering");
+const scheduleFor = effect => {
+  const stored = effect.getFlag(MODULE_ID, LINGERING_SCHEDULE);
+  return stored?.effectUuid === effect.uuid ? stored : none;
+};
 
 export function lingeringCombatant(actor) {
   const tokenUuid = actor.token?.uuid;
@@ -70,8 +75,7 @@ export function registerLingeringSchedule(enqueue, requestFor) {
       if (!immediate && timing === "start" && effect.isTemporary && effect.duration.units === "rounds"
         && (!effect.duration.expiry || effect.duration.expiry === "roundStart")
         && effect._prepareDuration({...effect.duration}, {round}).remaining <= 0) return;
-      const stored = effect.getFlag(MODULE_ID, LINGERING_SCHEDULE);
-      const previous = stored?.effectUuid === effect.uuid ? stored : none;
+      const previous = scheduleFor(effect);
       const applied = effect.getFlag(MODULE_ID, LINGERING_APPLIED_TURN);
       const relative = immediate ? 1 : lingeringCombatRound(applied, previous, combat.id, round);
       if (relative === null || relative < 1) return;
@@ -81,23 +85,31 @@ export function registerLingeringSchedule(enqueue, requestFor) {
         schedule.combatId = combat.id;
         schedule.firstRound = round - relative + 1;
       }
-      const due = scheduledLingeringRows(configFor(effect), schedule.fired, relative, timing, immediate);
+      const originalConfig = configFor(effect);
+      const due = scheduledLingeringRows(originalConfig, schedule.fired, relative, timing, immediate);
       if (!due.length) {
         // An effect received outside combat needs an anchor even when nothing is due in round one.
         if (schedule.combatId && !previous.combatId) await effect.setFlag(MODULE_ID, LINGERING_SCHEDULE, schedule);
         return;
       }
-      for (const row of due) {
+      for (const candidateRow of due) {
         const current = resolve(candidate.uuid);
         const config = current && configFor(current);
         if (!current?.modifiesActor || !config?.enabled) break;
-        if (!lingeringBehaviours(config).some(entry => entry.id === row.id)) continue;
+        const row = config === originalConfig ? candidateRow
+          : scheduledLingeringRows(config, schedule.fired, relative, timing, immediate).find(entry => entry.id === candidateRow.id);
+        if (!row) continue;
         if (row.type === "roll" && !game.user.isActiveGM) continue;
         schedule.fired[row.id] = true;
         await current.setFlag(MODULE_ID, LINGERING_SCHEDULE, schedule);
         try {
           if (row.type === "message") await postEffectChat(current.actor, token, {rule: row.message, effect: current}, userId);
           else if (row.type === "macro") await dispatchMacro(current, token, combat, row, activation, userId);
+          else if (row.type === "restore-power-points") {
+            const restoration = restorePowerPoints(current, row, userId);
+            if (row.choose) void restoration.catch(error => console.error(`${MODULE_ID} | Restore Power Points`, error));
+            else await restoration;
+          }
           else await requestFor(current, row, token, `round:${activation}:${relative}:${timing}`);
         } catch (error) {
           console.error(`${MODULE_ID} | Lingering behaviour`, error);
@@ -132,11 +144,16 @@ export function registerLingeringSchedule(enqueue, requestFor) {
         const actor = entry.actor;
         if (!actor || visited.has(actor.uuid)) continue;
         visited.add(actor.uuid);
-        for (const effect of actor.allApplicableEffects()) {
-          if (hasLingeringSchedule(configFor(effect)) && effect.modifiesActor) {
-            await run(effect, {combat: this, token: entry.token, round: context.round, timing})
-              .catch(error => console.error(`${MODULE_ID} | Lingering round`, error));
-          }
+        // Snapshot candidates before running actions which may add or remove effects.
+        const effects = [...actor.allApplicableEffects()].filter(effect => hasLingeringSchedule(configFor(effect)));
+        for (const effect of effects) {
+          const schedule = scheduleFor(effect);
+          const relative = lingeringCombatRound(effect.getFlag(MODULE_ID, LINGERING_APPLIED_TURN), schedule, this.id, context.round);
+          if (relative === null || relative < 1) continue;
+          if (schedule.combatId && !scheduledLingeringRows(configFor(effect), schedule.fired, relative, timing).length) continue;
+          if (!effect.modifiesActor) continue;
+          await run(effect, {combat: this, token: entry.token, round: context.round, timing})
+            .catch(error => console.error(`${MODULE_ID} | Lingering round`, error));
         }
       }
     }, "lingering-round");

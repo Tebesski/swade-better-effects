@@ -183,7 +183,8 @@ export const visorFragmentShader = `
       color.rgb += phosphor(vec3(0.75), tint) * grain * 0.13 * strength * color.a;
     } else if (uPreset == ${presets.glitch}) {
       vec2 split = vec2(2.0 + 6.0 * strength, 0.0) * inputSize.zw;
-      color.rgb = mix(color.rgb, sampleRGB(uv, split, vec2(0.0), -split), strength);
+      vec3 shifted = vec3(sampleScene(uv + split).r, color.g, sampleScene(uv - split).b);
+      color.rgb = mix(color.rgb, shifted, strength);
     } else if (uPreset == ${presets.interference}) {
       float band = smoothstep(0.42, 0.5, 0.5 - abs(fract(screen.y - uTime * 0.31) - 0.5));
       float line = 0.5 + 0.5 * cos(gl_FragCoord.y * 2.0944);
@@ -198,7 +199,7 @@ export const visorFragmentShader = `
       color.rgb = mix(color.rgb, vcrScreen(screen, frame, pixel, color.a), strength);
     } else if (uPreset == ${presets.chromaticAberration}) {
       vec2 split = centered * (3.0 + 13.0 * dot(centered, centered)) * inputSize.zw * strength;
-      color.rgb = sampleRGB(uv, split, vec2(0.0), -split);
+      color.rgb = vec3(sampleScene(uv + split).r, color.g, sampleScene(uv - split).b);
     } else if (uPreset == ${presets.thermal}) {
       float brightness = luma(color.rgb) / max(0.0001, color.a);
       color.rgb = mix(color.rgb, thermalPalette(brightness) * color.a, strength);

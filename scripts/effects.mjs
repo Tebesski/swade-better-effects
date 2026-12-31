@@ -1,5 +1,5 @@
 import {t as sbsI18n} from "./i18n.mjs";
-import {ADD_ITEM_KEY, APPLICATION_KEY, CHAT_MESSAGE_KEY, DAMAGE_TYPE_KEY, DEFENSES, EFFECT_TYPE, MAP_KEY, MODULE_ID, OBJECT_STATS, REGENERATION_KEY, RESTRICT_KEY, ROLL_FLAGS_KEY, SUPPRESS_KEY} from "./constants.mjs";
+import {ADD_ITEM_KEY, APPLICATION_KEY, CHAT_MESSAGE_KEY, DAMAGE_TYPE_KEY, DEFENSES, EFFECT_TYPE, MAP_KEY, MODULE_ID, OBJECT_STATS, POWER_POINTS_KEY, POWER_POINT_CHOICES, REGENERATION_KEY, RESTRICT_KEY, ROLL_FLAGS_KEY, SUPPRESS_KEY} from "./constants.mjs";
 import {bindConditions, changeSignature, hasCondition, isOwnerCondition, normalizeFlags, selectorForKey, testPredicate} from "./rules.mjs";
 import {documentFlags} from "./flags.mjs";
 import {MODIFY_FLAG_KEY, withSuppressionScope} from "./flag-changes.mjs";
@@ -149,7 +149,7 @@ export function installConditionGate() {
   });
   wrapMethod(CONFIG.ActiveEffect.documentClass.prototype, "shouldApplyChange", function (original, change, options) {
     if (change.key.startsWith(NOTE_PREFIX) || isVirtualRollChange(change.key) || Object.hasOwn(OBJECT_STATS, change.key) ||
-      [MODIFY_FLAG_KEY, ADD_ITEM_KEY, APPLICATION_KEY, CHAT_MESSAGE_KEY, REGENERATION_KEY, RESTRICT_KEY, SUPPRESS_KEY].includes(change.key)) return false;
+      [MODIFY_FLAG_KEY, ADD_ITEM_KEY, APPLICATION_KEY, CHAT_MESSAGE_KEY, POWER_POINTS_KEY, REGENERATION_KEY, RESTRICT_KEY, SUPPRESS_KEY].includes(change.key)) return false;
     const conditions = this.getFlag(MODULE_ID, "conditions");
     if (conditions == null) return original(change, options);
     if (Array.isArray(conditions) && !conditions.length) return original(change, options);
@@ -212,6 +212,7 @@ export function effectApplicationData(effect, origin, binding) {
   delete flags.lingeringParent;
   delete flags.lingeringAppliedTurn;
   delete flags.lingeringSource;
+  delete flags[POWER_POINT_CHOICES];
   delete flags.level;
   delete flags.grantedBy;
   delete flags.grantedItemSource;

@@ -348,9 +348,10 @@ export function renderDamageMessage(message, html) {
   }
   if (html.dataset.sbeDamageBound) return;
   html.dataset.sbeDamageBound = "true";
-  const context = messageContext(message);
-  renderOpposedRoll(message, html, context);
-  renderChatFlags(message, html, context);
+  const view = {damageCard: damage};
+  const context = messageContext(message, view);
+  renderOpposedRoll(message, html, context, view);
+  renderChatFlags(message, html, context, view.targets);
   if (!savedNotes) renderRollNotes(message, html, context).catch(error => console.error(`${MODULE_ID} | Roll notes`, error));
   if (!damage || game.modules.get("swade-better-combat")?.active) return;
   html.addEventListener("click", event => {

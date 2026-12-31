@@ -1,6 +1,6 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {canSeeEffect, effectDisplayMode, hiddenFromPlayers, hidePrivateEffectRows, setEffectVisibility} from "./visibility.mjs";
-import {ADD_ITEM_KEY, APPLICATION_KEY, CHAT_MESSAGE_KEY, DAMAGE_TYPE_KEY, DEFENSES, EFFECT_TYPE, ICON, LIGHT_KEY, MAP_KEY, MODULE_ID, OBJECT_STATS, OPERATIONS, REGENERATION_KEY, RESTRICT_KEY, ROLL_FLAGS_KEY, SENSE_KEY, SUPPRESS_KEY, TEMPLATE} from "./constants.mjs";
+import {ADD_ITEM_KEY, APPLICATION_KEY, CHAT_MESSAGE_KEY, DAMAGE_TYPE_KEY, DEFENSES, EFFECT_TYPE, ICON, LIGHT_KEY, MAP_KEY, MODULE_ID, OBJECT_STATS, OPERATIONS, POWER_POINTS_KEY, REGENERATION_KEY, RESTRICT_KEY, ROLL_FLAGS_KEY, SENSE_KEY, SUPPRESS_KEY, TEMPLATE} from "./constants.mjs";
 import {damageTypeFlag, pickDamageType} from "./damage-types.mjs";
 import {defensePredicate, splitDefensePredicate} from "./defense-flags.mjs";
 import {bindConditions, changeSignature, emptyPredicate, hasCondition, isOwnerCondition, needsContext, normalizeFlag, normalizeFlags, normalizePattern, selectorForKey, usesFlagSource, validatePredicate} from "./rules.mjs";
@@ -25,6 +25,8 @@ import {effectLevel, hasLevelReference, levelValue, maximumLevel} from "./effect
 import {counterState, effectCounter} from "./counter-data.mjs";
 import {configureEffectChat, validateEffectChat} from "./effect-chat.mjs";
 import {configureRegeneration, regenerationConfig} from "./regeneration-config.mjs";
+import {maximumAdjustment} from "./power-points-data.mjs";
+import {powerPoolFields, readPoolFields} from "./power-points-fields.mjs";
 
 let Wizard;
 const openEditors = new Map();
@@ -261,6 +263,11 @@ export function initializeWizard() {
         const type = row.querySelector("select.type").value;
         draft.conditionsOpen = row.querySelector(".sbe-condition-details")?.open ?? false;
         const rawValue = row.querySelector('[data-field="value"]').value;
+        if (draft.key === POWER_POINTS_KEY) {
+          draft.value = {amount: rawValue.trim(), ...readPoolFields(row)};
+          draft.type = type;
+          return;
+        }
         if (Object.hasOwn(DEFENSES, draft.key)) draft.defenseFlags = row.querySelector(".sbe-defense-flags").value;
         if ([APPLICATION_KEY, CHAT_MESSAGE_KEY, LIGHT_KEY, REGENERATION_KEY, RESTRICT_KEY, SENSE_KEY].includes(draft.key)) return;
         if (draft.key === ADD_ITEM_KEY) {
@@ -425,10 +432,15 @@ export function initializeWizard() {
         const value = row.querySelector("input.value");
         value.dataset.field = "value";
         value.setAttribute("aria-label", sbsI18n("swade-better-effects.UI.Changevalue_c34cd224d9"));
-        if (Object.hasOwn(OBJECT_STATS, draft.key)) {
+        if (Object.hasOwn(OBJECT_STATS, draft.key) || draft.key === POWER_POINTS_KEY) {
           const type = row.querySelector("select.type");
           type.replaceChildren(...Object.entries(OPERATIONS).map(([key, label]) => new Option(label, key)));
           type.value = draft.type;
+        }
+        if (draft.key === POWER_POINTS_KEY) {
+          value.value = draft.value?.amount ?? "";
+          value.ariaLabel = sbsI18n("SBE.PowerPoints.Maximum");
+          nameField.before(powerPoolFields(draft.value));
         }
         const defense = Object.hasOwn(DEFENSES, draft.key) ? DEFENSES[draft.key] : null;
         if (defense || [ADD_ITEM_KEY, APPLICATION_KEY, CHAT_MESSAGE_KEY, LIGHT_KEY, REGENERATION_KEY, RESTRICT_KEY, SENSE_KEY].includes(draft.key)) {
@@ -585,7 +597,7 @@ export function initializeWizard() {
         const summary = document.createElement("summary"); summary.textContent = sbsI18n("swade-better-effects.UI.Conditions_97d4be8960");
         const container = document.createElement("div"); container.className = "sbe-condition";
         details.append(summary, container); row.append(details);
-        mountPredicate(container, draft.predicate, undefined, {ownerOnly: [ADD_ITEM_KEY, CHAT_MESSAGE_KEY].includes(draft.key) || Object.hasOwn(OBJECT_STATS, draft.key),
+        mountPredicate(container, draft.predicate, undefined, {ownerOnly: [ADD_ITEM_KEY, CHAT_MESSAGE_KEY, POWER_POINTS_KEY].includes(draft.key) || Object.hasOwn(OBJECT_STATS, draft.key),
           excludeSources: [ROLL_FLAGS_KEY, DAMAGE_TYPE_KEY].includes(draft.key) ? ["target", "opposed"] : []});
       });
       preview.classList.toggle("sbe-attribute-notes-only", !!this.rows.length && this.rows.every(row => row.type === "note" && row.key.startsWith("system.attributes.")));
@@ -798,6 +810,13 @@ export function initializeWizard() {
         if (row.key === REGENERATION_KEY) {
           row.value = regenerationConfig(row.value);
           row.type = "add"; row.predicate = emptyPredicate();
+          continue;
+        }
+        if (row.key === POWER_POINTS_KEY) {
+          if (!validatePredicate(row.predicate) || needsContext(row.predicate)) throw new Error(sbsI18n("SBE.PowerPoints.OwnerFlagsOnly"));
+          if (!Object.hasOwn(OPERATIONS, row.type) || maximumAdjustment(row.value?.amount, this.draft) === null) {
+            throw new Error(sbsI18n("SBE.PowerPoints.InvalidMaximum"));
+          }
           continue;
         }
         if (row.key === ADD_ITEM_KEY) {

@@ -62,7 +62,7 @@ export function refreshMountedChatMessage(message) {
   }
 }
 
-export function renderChatFlags(message, html, context) {
+export function renderChatFlags(message, html, context, targets) {
   const content = html.querySelector(".message-content") ?? html;
   const roll = accordion(sbsI18n("swade-better-effects.UI.BetterEffectsflags_3bb5f82be2"), "sbe-chat-roll-flags");
   roll.append(flagList(context.roll));
@@ -77,11 +77,11 @@ export function renderChatFlags(message, html, context) {
   // or even into the DOM of a player client.
   if (!game.user.isGM) return;
   void loadDamageHistory(message).catch(error => console.error("swade-better-effects | Damage history", error))
-    .then(() => renderTargetFlags(message, html, context, content));
+    .then(() => renderTargetFlags(message, html, context, content, targets));
 }
 
-function renderTargetFlags(message, html, context, content) {
-  const targets = messageTargets(message, context);
+function renderTargetFlags(message, html, context, content, resolved) {
+  const targets = resolved ? [...resolved] : messageTargets(message, context);
   const known = new Set(targets.map(token => token.uuid));
   for (const record of recordedDamageTargets(message)) if (!known.has(record.target.uuid)) {
     targets.push(record.target);

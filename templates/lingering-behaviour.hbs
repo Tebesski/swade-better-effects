@@ -20,6 +20,13 @@
   </div>
   {{#if roll}}{{{roll}}}{{/if}}
   {{#if message}}<button type="button" data-lingering-message>{{localize "SBE.ChatBehaviour.Configure"}}</button>{{/if}}
+  {{#if restore}}
+    <label class="form-group">
+      <span>{{localize "SBE.PowerPoints.Formula"}}</span>
+      <input type="text" data-restore-formula value="{{formula}}" placeholder="1d4 - 1" autocomplete="off">
+    </label>
+    <div data-restore-pools></div>
+  {{/if}}
   {{#if macro}}
     <div data-lingering-macro class="form-group stacked">
       <label for="sbe-lingering-macro-{{id}}">{{localize "swade-better-effects.UI.Macro_cdf16ec115"}}</label>

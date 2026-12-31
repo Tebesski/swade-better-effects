@@ -2,12 +2,12 @@ import {t as sbsI18n} from "./i18n.mjs";
 import {MODULE_ID, TEMPLATE} from "./constants.mjs";
 import {messageCalledShot, messageTargets, refreshMountedChatMessage} from "./chat-flags.mjs";
 import {wrapMethod} from "./effects.mjs";
-import {damageRoll, isDamageMessage, isTraitMessage, messageContext, messageSources, setRollContext, snapshotRollNotes, storedRollContext} from "./roll-context.mjs";
+import {damageRoll, isDamageMessage, isTraitMessage, messageContext, messageSources, rollAdjustment, setRollContext, snapshotRollNotes, storedRollContext, traitRollResult} from "./roll-context.mjs";
 import {opposedResult} from "./opposed-context.mjs";
 import {normalizeFlags} from "./rules.mjs";
 const usesTargetRows = options => game.modules.get("swade-better-setting").api.usesTargetRows(options);
 const shakeOffAction = (...args) => game.modules.get("swade-better-setting").api.shakeOffAction(...args);
-import {damageSource, damageResolution, inlineAttackOutcome, inlineDamageActions, inlineDamageMessage, registerInlineDamage, revertDamageResolution, rollInlineDamage, templateDamageRecords, unlockDamageResolution} from "./inline-damage.mjs";
+import {attackRollResults, damageSource, damageResolution, inlineDamageActions, inlineDamageMessage, registerInlineDamage, revertDamageResolution, rollInlineDamage, templateDamageRecords, unlockDamageResolution} from "./inline-damage.mjs";
 import {resolveMessageDamage, refreshInlineDamageResolvers} from "./damage.mjs";
 import {requiredOpposedTrait, templateOpposition, templateOppositionRequests} from "./template-opposition.mjs";
 
@@ -100,9 +100,8 @@ async function rerollChoice(token) {
 const clean = value => String(value ?? "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase();
 
 export function opposedTN(message) {
-  const total = damageRoll(message)?.total;
-  const adjustment = Number(message.flags?.["swade-tools"]?.gmmod ?? 0);
-  return Number.isFinite(total) && Number.isFinite(adjustment) ? total + adjustment : null;
+  const total = damageRoll(message)?.total + rollAdjustment(message);
+  return Number.isFinite(total) ? total : null;
 }
 
 function requiresExplicitOpposition(message) {
@@ -457,23 +456,21 @@ function targetRows(message, context, {damageCard, damageActions, records, targe
   return section;
 }
 
-function renderAttackOutcome(message, content, context, {damageCard, targets: allTargets, item}) {
+function renderAttackOutcome(message, content, context, view) {
   content.querySelector(".sbs-attack-outcomes")?.remove();
+  const {damageCard, item} = view;
   const weapon = item?.type === "weapon" || item?.type === "shield" && item.system?.isMelee;
-  if (damageCard || context.opposition || context.response || !weapon) return;
-  const total = opposedTN(message);
+  if (damageCard || context.opposition || context.response || context.request || !weapon || !context.roll?.includes("attack")) return;
+  const {total, targetNumber, criticalFailure} = traitRollResult(message, context);
   if (!Number.isFinite(total)) return;
   const group = document.createElement("div"); group.className = "sbs-attack-outcomes";
-  const called = messageCalledShot(message);
-  const targets = allTargets.filter(token => token.actor && (!token.hidden || game.user.isGM || token.isOwner));
-  const results = targets.length ? targets.map(token => ({name: token.name, ...inlineAttackOutcome(message, token, context, item)}))
-    : [{hit: !damageRoll(message)?.isCritfail && total >= (called?.targetNumber ?? damageRoll(message)?.targetNumber ?? 4),
-      raise: !damageRoll(message)?.isCritfail && total >= (called?.targetNumber ?? damageRoll(message)?.targetNumber ?? 4) + 4}];
+  const targets = view.attackResults ?? attackRollResults(message, context, view);
+  const results = targets.length ? targets : [{hit: !criticalFailure && total >= targetNumber, raise: total >= targetNumber + 4}];
   for (const result of results) {
     const state = !result.hit ? "failure" : result.raise ? "raise" : "success";
     const row = document.createElement("p"); row.className = "sbs-attack-outcome"; row.dataset.outcome = state;
     const icon = document.createElement("i"); icon.className = "fa-solid " + (state === "failure" ? "fa-xmark" : state === "raise" ? "fa-check-double" : "fa-check");
-    row.append((targets.length > 1 ? result.name + " · " : "") + sbsI18n(`${MODULE_ID}.AttackOutcome.${state}`), icon); group.append(row);
+    row.append((targets.length > 1 ? result.token.name + " · " : "") + sbsI18n(`${MODULE_ID}.AttackOutcome.${state}`), icon); group.append(row);
   }
   const roll = content.querySelector(".swade-roll-message") ?? content;
   const modifiers = roll.querySelector("details.modifiers");
@@ -493,10 +490,12 @@ export function managesAttackRows(message, context = messageContext(message), {
     && opposedTN(message) !== null && targets.some(token => token.actor));
 }
 
-export function renderOpposedRoll(message, html, context) {
+export function renderOpposedRoll(message, html, context, view = {}) {
   const content = html.querySelector(".message-content") ?? html;
-  const view = {damageCard: isDamageMessage(message), targets: messageTargets(message, context),
-    item: damageSource(message, context), records: templateDamageRecords(message)};
+  view.damageCard ??= isDamageMessage(message);
+  view.targets ??= messageTargets(message, context);
+  view.item ??= damageSource(message, context);
+  view.records = templateDamageRecords(message);
   renderAttackOutcome(message, content, context, view);
   if (!html.dataset.sbeSharedDamageBound && messageCalledShot(message)?.kind !== "item") {
     html.dataset.sbeSharedDamageBound = "true";
@@ -512,8 +511,9 @@ export function renderOpposedRoll(message, html, context) {
     }, {capture: true});
   }
   if (context.opposition && Number.isFinite(opposedTN(message)) && Number.isFinite(context.opposition.targetNumber)) {
-    const opposition = context.opposition, total = opposedTN(message);
-    const result = opposedResult(total, opposition.targetNumber, !!damageRoll(message).isCritfail);
+    const opposition = context.opposition;
+    const roll = traitRollResult(message, context);
+    const result = opposedResult(roll.total, opposition.targetNumber, roll.criticalFailure);
     const summary = document.createElement("p"); summary.className = "sbe-opposed-result";
     summary.textContent = sbsI18n("swade-better-effects.UI.OpposedrollTN_91ddc08d86", {p0: (opposition.targetNumber), p1: (result.outcome), p2: (result.raises ? ` · ${result.raises} raise${result.raises === 1 ? "" : "s"}` : "")});
     content.append(summary);
@@ -580,7 +580,8 @@ export function installOpposedRolls() {
   });
   Hooks.on("renderRollDialog", app => {
     if (!app.ctx?.roll) return;
-    const context = messageContext({significantRoll: app.ctx.roll, getFlag: () => undefined});
+    const context = storedRollContext({significantRoll: app.ctx.roll, getFlag: () => undefined});
+    if (!context) return;
     const opposition = context.opposition ?? context.response;
     const request = context.request;
     if (!opposition && !request) return;

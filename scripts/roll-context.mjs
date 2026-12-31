@@ -8,7 +8,8 @@ import {withOpposition} from "./opposed-context.mjs";
 import {messageCalledShot, messageTargets} from "./chat-flags.mjs";
 import {resolveRollNotes} from "./note-rules.mjs";
 import {cleanRollNote} from "./roll-notes.mjs";
-import {criticalFailure, withRollOutcome} from "./roll-outcomes.mjs";
+import {messageCriticalFailure, withRollOutcome, withoutRollOutcome} from "./roll-outcomes.mjs";
+import {attackRollResults} from "./inline-damage.mjs";
 import {applyDamageFormula, sharedDamageRules, snapshotDamageFormulas} from "./damage-formulas.mjs";
 import {inlineDamageModifiers} from "./inline-damage-data.mjs";
 import {ATTACK_RANGE_FLAGS, attackRanges, rollFlagsAtTarget} from "./attack-range.mjs";
@@ -169,29 +170,52 @@ export function storedRollContext(message) {
   return message.getFlag(MODULE_ID, "context") ?? roll?.options?.[MODULE_ID] ?? fromTerms(roll?.terms);
 }
 
-export function messageContext(message) {
+export function messageBaseContext(message) {
   const saved = storedRollContext(message);
   const roll = damageRoll(message);
   const shot = messageCalledShot(message);
   if (saved) {
-    return outcomeContext(message, withCalledShotFlags(withModifierFlags(saved, roll?.options?.modifiers), shot));
+    return withCalledShotFlags(withModifierFlags(saved, roll?.options?.modifiers), shot);
   }
   const {actor, item} = messageSources(message);
   const tools = message.flags?.["swade-tools"];
   const skill = actor?.items.find(i => i.type === "skill" && i.name === tools?.skill);
   const context = makeContext(actor, item, [], {kind: isTraitMessage(message) ? "trait" : "damage", skill,
     attribute: tools?.attribute, flavour: message.flavor, rangeAttack: false});
-  return outcomeContext(message, withCalledShotFlags(withModifierFlags(context, roll?.options?.modifiers), shot));
+  return withCalledShotFlags(withModifierFlags(context, roll?.options?.modifiers), shot);
 }
 
-function outcomeContext(message, context) {
-  if (isDamageMessage(message) || !isTraitMessage(message)) return context;
+export function messageContext(message, view) {
+  return outcomeContext(message, messageBaseContext(message), view);
+}
+
+export function rollAdjustment(message) {
+  return game.modules.get("swade-better-combat")?.api?.rollAdjustment?.(message)
+    ?? (Number(message.flags?.["swade-tools"]?.gmmod) || 0);
+}
+
+export function traitRollResult(message, context) {
   const roll = damageRoll(message);
-  const total = roll?.total;
-  if (!Number.isFinite(total)) return context;
-  const adjustment = Number(message.flags?.["swade-tools"]?.gmmod ?? 0);
-  const targetNumber = context.opposition?.targetNumber ?? context.response?.targetNumber ?? context.request?.targetNumber ?? roll.targetNumber ?? roll.options?.targetNumber ?? 4;
-  return withGrantedRollFlags(withRollOutcome(context, {total: total + adjustment, targetNumber, criticalFailure: criticalFailure(roll)}));
+  const targetNumber = context.opposition?.targetNumber ?? context.response?.targetNumber ?? context.request?.targetNumber
+    ?? messageCalledShot(message)?.targetNumber ?? roll?.targetNumber ?? roll?.options?.targetNumber ?? 4;
+  return {total: roll?.total + rollAdjustment(message), targetNumber, criticalFailure: messageCriticalFailure(message, roll)};
+}
+
+function outcomeContext(message, context, view) {
+  if (isDamageMessage(message) || !isTraitMessage(message)) return context;
+  const result = traitRollResult(message, context);
+  if (!Number.isFinite(result.total)) return context;
+  const base = withGrantedRollFlags(withoutRollOutcome(context));
+  if (!result.criticalFailure && !context.opposition && !context.response && !context.request) {
+    const attacks = attackRollResults(message, base, view);
+    if (view) view.attackResults = attacks;
+    if (attacks.length) {
+      // A card-wide flag represents the best outcome across its targets and shots.
+      result.hit = attacks.some(attack => attack.hit);
+      result.raises = Math.max(...attacks.map(attack => attack.raises));
+    }
+  }
+  return withGrantedRollFlags(withRollOutcome(base, result));
 }
 
 export function registerRollHooks() {
@@ -204,7 +228,9 @@ export function registerRollHooks() {
   });
   Hooks.on("updateChatMessage", (message, changes) => {
     if (!Object.hasOwn(changes, "rolls") && !Object.hasOwn(changes, "flags.swade-tools.gmmod")
-      && !Object.hasOwn(changes.flags?.["swade-tools"] ?? {}, "gmmod")) return;
+      && !Object.hasOwn(changes.flags?.["swade-tools"] ?? {}, "gmmod")
+      && !Object.hasOwn(changes, "flags.swade-better-combat.adjustment")
+      && !Object.hasOwn(changes.flags?.["swade-better-combat"] ?? {}, "adjustment")) return;
     if (isTraitMessage(message)) rememberFlags(messageContext(message).roll);
   });
   wrapMethod(CONFIG.Dice.DamageRoll.prototype, "toMessage", function (original, ...args) {

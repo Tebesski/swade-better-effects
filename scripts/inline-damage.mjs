@@ -2,14 +2,14 @@ import {damageFlagsFromAttack} from "./roll-flags.mjs";
 import {t} from "./i18n.mjs";
 import {MODULE_ID} from "./constants.mjs";
 import {messageCalledShot, messageTargets} from "./chat-flags.mjs";
-import {damageRoll, isDamageMessage, messageContext, messageSources, setRollContext, traitAdjustment} from "./roll-context.mjs";
+import {damageRoll, isDamageMessage, messageContext, messageSources, rollAdjustment, setRollContext, traitAdjustment} from "./roll-context.mjs";
 import {snapshotDamageFormulas} from "./damage-formulas.mjs";
 import {sharedDamageResult} from "./inline-damage-data.mjs";
 import {restoreDamageState} from "./damage-state.mjs";
 import {loadDamageHistory, readDamageHistory} from "./damage-history.mjs";
+import {messageCriticalFailure, withoutRollOutcome} from "./roll-outcomes.mjs";
 
 const combat = () => game.modules.get("swade-better-combat")?.api;
-const adjustmentFor = message => combat()?.rollAdjustment?.(message) ?? (Number(message.flags?.["swade-tools"]?.gmmod) || 0);
 const text = (key, data) => t(`${MODULE_ID}.InlineDamage.${key}`, data);
 const QUERY = `${MODULE_ID}.inlineDamage`;
 const RESOLUTION_QUERY = `${MODULE_ID}.damageResolution`;
@@ -147,18 +147,41 @@ export function inlineDamageActions(message, item = damageSource(message)) {
 export function inlineAttackOutcome(message, token, context = messageContext(message), item = damageSource(message, context)) {
   if (isDamageMessage(message)) return {hit: true, raise: false};
   const called = messageCalledShot(message);
-  const conditional = called ? 0 : traitAdjustment(context, token).value - (context.traitApplied ?? 0);
-  const native = combat()?.attackOutcome?.(message, token, conditional, called?.targetNumber);
-  if (native) return native;
+  const conditional = called ? 0 : traitAdjustment(withoutRollOutcome(context), token).value - (context.traitApplied ?? 0);
+  const api = combat();
+  const native = api?.attackOutcome?.(message, token, conditional, called?.targetNumber);
+  if (native) {
+    if (!native.raise) return {...native, raises: 0};
+    const attack = message.flags?.["swade-better-combat"]?.attack;
+    const row = attack?.targets?.find(target => target.uuid === token.uuid);
+    const shotsFor = api.attackRollShots?.(message, attack);
+    const shots = shotsFor?.(row, conditional, called?.targetNumber ?? row?.tn, false) ?? [];
+    const hitShots = new Set(native.shots?.filter(shot => shot.raise).map(shot => shot.shot));
+    const raises = Math.max(1, ...shots.filter(shot => hitShots.has(shot.shot) && Number.isFinite(shot.raises)).map(shot => shot.raises));
+    return {...native, raises};
+  }
   const tools = !called && toolsOutcome?.(message, token);
   if (tools) return tools;
-  const roll = damageRoll(message), total = roll?.total + adjustmentFor(message);
+  const nativeTN = message.flags?.["swade-hud"]?.nativeAttack?.targets?.[token.id]?.targetNumber;
+  const roll = damageRoll(message), total = roll?.total + rollAdjustment(message);
   const weapon = item?.type === "weapon" || item?.type === "shield" && item.system?.isMelee;
   const melee = weapon && (context.roll ?? []).includes("melee");
-  const tn = called?.targetNumber ?? message.flags?.["swade-hud"]?.nativeAttack?.targets?.[token.id]?.targetNumber
-    ?? (melee ? token.actor?.system.stats?.parry?.value ?? 4 : 4);
-  const adjusted = total + conditional;
-  return {hit: !roll?.isCritfail && adjusted >= tn, raise: adjusted >= tn + 4};
+  const tn = called?.targetNumber ?? nativeTN ?? (melee ? token.actor?.system.stats?.parry?.value ?? 4 : 4);
+  const margin = total + conditional - tn;
+  const hit = !messageCriticalFailure(message, roll) && margin >= 0;
+  const raises = hit ? Math.floor(margin / 4) : 0;
+  return {hit, raise: raises > 0, raises};
+}
+
+export function attackRollResults(message, context, view = {}) {
+  if (!context.roll?.includes("attack")) return [];
+  const item = view.item ??= damageSource(message, context);
+  const weapon = item?.type === "weapon" || item?.type === "shield" && item.system?.isMelee;
+  const recorded = message.flags?.["swade-better-combat"]?.attack ?? message.flags?.["swade-hud"]?.nativeAttack;
+  if (!weapon && !recorded) return [];
+  const visible = (view.targets ??= messageTargets(message, context))
+    .filter(token => token.actor && (!token.hidden || game.user.isGM || token.isOwner));
+  return visible.map(token => ({token, ...inlineAttackOutcome(message, token, context, item)}));
 }
 
 async function save({messageId, targetUuid, targetUuids = [targetUuid], result}, {user}) {
@@ -251,7 +274,7 @@ async function performRoll(message, targetUuid, allTargets, damageAction, recipi
   const recipients = allTargets ? eligible.map(target => target.uuid) : [targetUuid];
   if (isDamageMessage(message)) {
     const original = damageRoll(message), copy = original.clone();
-    const adjustment = adjustmentFor(message);
+    const adjustment = rollAdjustment(message);
     if (adjustment) copy.terms.push(new foundry.dice.terms.OperatorTerm({operator: adjustment < 0 ? "-" : "+"}),
       new foundry.dice.terms.NumericTerm({number: Math.abs(adjustment)}));
     const roll = CONFIG.Dice.DamageRoll.fromTerms(copy.terms);

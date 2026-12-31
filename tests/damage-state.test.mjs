@@ -102,3 +102,23 @@ test("damage undo recreates a deleted status under its original ID", async t => 
   await restoreDamageState(actor, undo);
   assert.deepEqual(effects.get(source._id)._source, source);
 });
+
+test("damage snapshots avoid resolving unrelated token actors and serializing the after-state", t => {
+  const previous = {CONFIG: globalThis.CONFIG, game: globalThis.game};
+  t.after(() => Object.assign(globalThis, previous));
+  globalThis.CONFIG = {specialStatusEffects: {DEFEATED: "dead"}};
+  let serializations = 0;
+  const source = {_id: "shaken", disabled: false};
+  const actor = {id: "actor", uuid: "Actor.actor", system: {wounds: {value: 0}},
+    effects: [{id: source._id, statuses: new Set(["shaken"]), _source: source,
+      toObject() { serializations++; return source; }}]};
+  const unrelated = {actorId: "other", get actor() { throw Error("Unrelated synthetic actor was resolved"); }};
+  const related = {actorId: actor.id, actor, uuid: "Combat.test.Combatant.actor", defeated: false};
+  globalThis.game = {combats: [{combatants: [unrelated, related]}]};
+  const before = damageState(actor);
+  actor.system.wounds.value++;
+  const change = damageChange(actor, before);
+  assert.equal(serializations, 1);
+  assert.equal(before.combatants.size, 1);
+  assert.deepEqual(change.wounds, {before: 0, after: 1});
+});
