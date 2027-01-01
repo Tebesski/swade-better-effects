@@ -103,6 +103,63 @@ test("damage undo recreates a deleted status under its original ID", async t => 
   assert.deepEqual(effects.get(source._id)._source, source);
 });
 
+test("damage undo resumes after Wounds were restored and Defeated was cleared independently", async t => {
+  const previous = {CONFIG: globalThis.CONFIG, game: globalThis.game, foundry: globalThis.foundry};
+  t.after(() => Object.assign(globalThis, previous));
+  globalThis.CONFIG = {specialStatusEffects: {DEFEATED: "dead"}};
+  globalThis.game = {combats: []};
+  const effects = new Map();
+  const actor = {
+    uuid: "Actor.test", system: {wounds: {value: 1}},
+    effects: {get: id => effects.get(id), [Symbol.iterator]: () => effects.values()},
+    async update() { assert.fail("Wounds were already restored"); },
+    async deleteEmbeddedDocuments(_type, ids) {
+      for (const id of ids) assert.ok(effects.delete(id), `Already deleted: ${id}`);
+    }
+  };
+  const combatant = {uuid: "Combat.test.Combatant.test", actor, defeated: false,
+    flags: {"swade-better-combat": {}}};
+  globalThis.game.combats = [{combatants: [combatant]}];
+  globalThis.foundry = {utils: {fromUuidSync: id => id === combatant.uuid ? combatant : undefined}};
+  const before = damageState(actor);
+  for (const [id, status] of [["dead000000000000", "dead"], ["incap", "incapacitated"], ["shaken", "shaken"]]) {
+    effects.set(id, {id, statuses: new Set([status]), _source: {disabled: false}});
+  }
+  actor.system.wounds.value = 3;
+  combatant.defeated = true;
+  combatant.flags["swade-better-combat"].incapacityDefeat = true;
+  const hit = damageChange(actor, before);
+  actor.system.wounds.value = 1;
+  effects.delete("dead000000000000");
+  combatant.defeated = false;
+  combatant.flags["swade-better-combat"].incapacityDefeat = false;
+  await restoreDamageState(actor, hit);
+  assert.equal(effects.size, 0);
+});
+
+test("damage undo retries the remaining deletions after Defeated disappears mid-write", async t => {
+  const previous = {CONFIG: globalThis.CONFIG, game: globalThis.game};
+  t.after(() => Object.assign(globalThis, previous));
+  globalThis.CONFIG = {specialStatusEffects: {DEFEATED: "dead"}};
+  globalThis.game = {combats: []};
+  const effects = new Map(), attempts = [];
+  const actor = {
+    uuid: "Actor.test", system: {wounds: {value: 0}},
+    effects: {get: id => effects.get(id), [Symbol.iterator]: () => effects.values()},
+    async deleteEmbeddedDocuments(_type, ids) {
+      attempts.push(ids);
+      if (effects.delete("dead000000000000")) throw new Error('ActiveEffect "dead000000000000" does not exist!');
+      ids.forEach(id => effects.delete(id));
+    }
+  };
+  const before = damageState(actor);
+  effects.set("dead000000000000", {id: "dead000000000000", statuses: new Set(["dead"]), _source: {disabled: false}});
+  effects.set("incap", {id: "incap", statuses: new Set(["incapacitated"]), _source: {disabled: false}});
+  await restoreDamageState(actor, damageChange(actor, before));
+  assert.deepEqual(attempts, [["dead000000000000", "incap"], ["incap"]]);
+  assert.equal(effects.size, 0);
+});
+
 test("damage snapshots avoid resolving unrelated token actors and serializing the after-state", t => {
   const previous = {CONFIG: globalThis.CONFIG, game: globalThis.game};
   t.after(() => Object.assign(globalThis, previous));

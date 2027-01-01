@@ -13,6 +13,7 @@ const statusState = effect => effect ? {
 } : null;
 const combatantState = entry => ({defeated: entry.defeated, automated: entry.flags?.[combatModule]?.incapacityDefeat ?? null});
 const sameState = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const sameCombatantState = (a, b) => a.defeated === b.defeated && !!a.automated === !!b.automated;
 const fromApplication = (effect, id) => {
   const flags = effect.flags?.[combatModule];
   return id && (flags?.damageApplicationId === id || flags?.injury?.damageApplicationId === id);
@@ -60,24 +61,27 @@ export function damageChange(actor, before, applicationId) {
 }
 
 export async function restoreDamageState(actor, damage) {
-  if (damage.applicationId) await game.modules?.get(combatModule)?.api?.waitForDamageRecovery?.(actor);
+  await game.modules?.get(combatModule)?.api?.waitForDamageRecovery?.(actor);
   const stale = () => new Error(t(`${MODULE_ID}.InlineDamage.RevertConflict`));
+  const matches = (state, change, compare = sameState) => compare(state, change.after) || compare(state, change.before);
   const entries = damage.combatants.map(change => [foundry.utils.fromUuidSync(change.id), change]);
-  if (actor.uuid !== damage.actorUuid || wounds(actor) !== damage.wounds.after
-    || damage.effects.some(change => !sameState(statusState(actor.effects.get(change.id)), change.after))
+  if (actor.uuid !== damage.actorUuid || !matches(wounds(actor), damage.wounds)
+    || damage.effects.some(change => !matches(statusState(actor.effects.get(change.id)), change))
     || entries.some(([entry, change]) => !entry || entry.actor?.uuid !== actor.uuid
-      || !sameState(combatantState(entry), change.after))) throw stale();
+      || !matches(combatantState(entry), change, sameCombatantState))) throw stale();
 
-  const missing = damage.effects.filter(change => change.before && !change.after);
+  // Incapacitation cleanup or a previous undo attempt may already have restored part of this hit.
+  const pendingEffects = damage.effects.filter(change => !sameState(statusState(actor.effects.get(change.id)), change.before));
+  const missing = pendingEffects.filter(change => change.before && !change.after);
   if (missing.some(change => !change.removedSource)) throw stale();
-  const updates = damage.effects.filter(change => change.before && change.after).map(({id, before, after}) => {
+  const updates = pendingEffects.filter(change => change.before && change.after).map(({id, before, after}) => {
     const update = {_id: id, disabled: before.disabled};
     restoreFlag(update, "flags.core", "overlay", before.overlay, after.overlay);
     restoreFlag(update, `flags.${combatModule}`, "fatal", before.fatal, after.fatal);
     if (before.duration) Object.assign(update, {duration: before.duration, start: before.start});
     return update;
   });
-  const removals = damage.effects.filter(change => !change.before).map(change => change.id);
+  const removals = pendingEffects.filter(change => !change.before).map(change => change.id);
   if (damage.applicationId) for (const effect of actor.effects) {
     if (!fromApplication(effect, damage.applicationId)) continue;
     const flags = effect.flags[combatModule];
@@ -94,22 +98,33 @@ export async function restoreDamageState(actor, damage) {
     updates.push(update);
   }
   const options = {revertingDamage: true};
-  if (damage.wounds.before !== damage.wounds.after) await actor.update({"system.wounds.value": damage.wounds.before}, options);
+  if (wounds(actor) !== damage.wounds.before) await actor.update({"system.wounds.value": damage.wounds.before}, options);
   // Restore initiative before deleting Incapacitated, whose hooks also synchronize defeat.
   for (const [entry, {before, after}] of entries) {
+    if (sameCombatantState(combatantState(entry), before)) continue;
     const update = {defeated: before.defeated};
     restoreFlag(update, `flags.${combatModule}`, "incapacityDefeat", before.automated, after.automated);
     await entry.update(update);
   }
   if (updates.length) await actor.updateEmbeddedDocuments("ActiveEffect", updates, options);
-  if (removals.length) await actor.deleteEmbeddedDocuments("ActiveEffect", removals, options);
-  if (missing.length) await actor.createEmbeddedDocuments("ActiveEffect",
-    missing.map(change => ({...change.removedSource, _id: change.id})), {...options, keepId: true});
+  for (let ids = removals.filter(id => actor.effects.get(id)); ids.length;) {
+    try {
+      await actor.deleteEmbeddedDocuments("ActiveEffect", ids, options);
+      break;
+    } catch (error) {
+      const missingId = /ActiveEffect "([^"]+)" does not exist/.exec(error.message)?.[1];
+      if (!ids.includes(missingId) || actor.effects.get(missingId)) throw error;
+      ids = ids.filter(id => actor.effects.get(id));
+    }
+  }
+  const sources = missing.filter(change => !actor.effects.get(change.id))
+    .map(change => ({...change.removedSource, _id: change.id}));
+  if (sources.length) await actor.createEmbeddedDocuments("ActiveEffect", sources, {...options, keepId: true});
   if (wounds(actor) !== damage.wounds.before
     || damage.effects.some(change => !sameState(statusState(actor.effects.get(change.id)), change.before))
     || removals.some(id => actor.effects.get(id))
     || damage.applicationId && Array.from(actor.effects).some(effect => fromApplication(effect, damage.applicationId))
-    || entries.some(([entry, change]) => !sameState(combatantState(entry), change.before))) throw stale();
+    || entries.some(([entry, change]) => !sameCombatantState(combatantState(entry), change.before))) throw stale();
 }
 
 export async function applyDamageWounds(actor, token, incoming, options) {

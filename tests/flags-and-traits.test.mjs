@@ -173,6 +173,36 @@ test("weapons keep their flags and hand state while defensive equipment describe
   assert.ok(!effectiveFlags(hero).includes("silver"));
 });
 
+test("equipped natural weapons identify unarmed defenders only, with or without a shield", async t => {
+  const previous = globalThis.foundry;
+  t.after(() => { globalThis.foundry = previous; });
+  globalThis.foundry = {applications: {api: {ApplicationV2: class {}, HandlebarsApplicationMixin: base => base}}};
+  const {rollTarget} = await import("../scripts/flags.mjs");
+  const bite = item("Bite, Venomous", "weapon", {system: {equipStatus: 3, isNaturalWeapon: true},
+    flags: {"swade-better-effects": {tags: ["damage-poison"]}}});
+  const claws = item("Claws", "weapon", {system: {equipStatus: 2},
+    flags: {"swade-grid-inventory": {naturalWeapon: true}}});
+  const shield = item("Buckler", "shield", {system: {equipStatus: 2, isMelee: true}});
+  const sword = item("Sword", "weapon", {system: {equipStatus: 1}});
+  const defender = actor([bite, claws, sword, shield]);
+  const token = {documentName: "Token", uuid: "target", actor: defender};
+  const context = {roll: ["attack", "silver"]};
+  const base = ["buckler", "elf", "shield"];
+
+  assert.deepEqual(rollTarget(context, token).flags, ["bite-venomous", "claws", ...base].sort());
+  assert.deepEqual(context.roll, ["attack", "silver"]);
+  assert.deepEqual(effectiveFlags(defender), base);
+  assert.deepEqual(rollTarget(context, token, defender, shield).flags, effectiveFlags(shield));
+
+  sword.system.equipStatus = 4;
+  assert.deepEqual(rollTarget(context, token).flags, base);
+  sword.system.quantity = 0;
+  claws.system.equipStatus = 1;
+  assert.deepEqual(rollTarget(context, token).flags, ["bite-venomous", ...base]);
+  bite.flags["swade-better-effects"].excludedTags = ["bite-venomous"];
+  assert.deepEqual(rollTarget(context, token).flags, base);
+});
+
 test("selected sub-actions, called shots, and active roll modifiers supply flags", () => {
   const tool = item("Test Action", "action", {system: {actions: {additional: {abc: {name: "New Action 2"}}}}});
   assert.equal(actionNameFlag(tool, {flavour: "New Action 2"}), "new-action-2");

@@ -1,19 +1,40 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {APPLICATION_KEY, DAMAGE_TYPE_KEY, MODULE_ID, RESTRICT_KEY, ROLL_FLAGS_KEY, SUPPRESS_KEY, TEMPLATE} from "./constants.mjs";
 import {normalizeFlag, normalizeFlags, predicateFlags} from "./rules.mjs";
-import {ancestryFlag, effectiveFlags, excludedFlags, flagInputData, flagsAfterAncestryChange, flagsAfterEquipmentChange, isGear, STANDARD_FLAGS} from "./default-flags.mjs";
+import {ancestryFlag, customFlags, effectiveFlags, excludedFlags, flagInputData, flagsAfterAncestryChange, flagsAfterEquipmentChange, isGear, itemGrantsFlags, STANDARD_FLAGS} from "./default-flags.mjs";
 import {MODIFY_FLAG_KEY} from "./flag-changes.mjs";
 import {damageTypes, pickDamageType} from "./damage-types.mjs";
 import {mountFlagBadges} from "./flag-badges.mjs";
 
 export const documentFlags = effectiveFlags;
 
+function naturalWeaponTargetFlags(actor) {
+  const naturalWeapons = [];
+  for (const item of actor?.itemTypes?.weapon ?? actor?.items ?? []) {
+    if (item.type !== "weapon" || !itemGrantsFlags(item)) continue;
+    const natural = item.system.isNaturalWeapon || item.system.swid === "unarmed"
+      || item.flags?.["swade-grid-inventory"]?.naturalWeapon || item.flags?.["swade-better-setting"]?.defaultUnarmed
+      || customFlags(item).includes("natural-weapon");
+    if (!natural) return [];
+    naturalWeapons.push(item);
+  }
+  // A natural attack identifies an unarmed defender. Its hand state, damage
+  // types and other item properties still belong to the weapon that uses them.
+  return naturalWeapons.map(item => {
+    const name = normalizeFlag(item.name);
+    return excludedFlags(item).includes(name) ? "" : name;
+  });
+}
+
 export function rollTarget(context, token, actor = token?.actor, explicitItem) {
   const document = token?.document ?? token;
   const item = explicitItem ?? (context.targetItemId && context.targetUuids?.includes(document?.uuid)
     ? actor?.items?.get(context.targetItemId) : undefined);
   const flags = item ? documentFlags(item) : documentFlags(actor, document?.documentName === "Token" ? document : undefined);
-  if (!item && document !== actor) flags.push(...documentFlags(document));
+  if (!item) {
+    if (document !== actor) flags.push(...documentFlags(document));
+    flags.push(...naturalWeaponTargetFlags(actor));
+  }
   globalThis.Hooks?.callAll("swadeBetterEffectsTargetFlags", context, document, actor, item, flags);
   return {item, flags: normalizeFlags(flags)};
 }
